@@ -476,7 +476,7 @@ fun SettingsScreen(
                         SettingsCategory.ADVANCED -> engineOptions
                         SettingsCategory.PERFORMANCE -> refreshRates != null
                         SettingsCategory.LOCAL_MUSIC -> localMusicFolder != null
-                        SettingsCategory.STORAGE -> host.hasSongCache || host.hasCacheClearing
+                        SettingsCategory.STORAGE -> host.hasSongCache
                         else -> true
                     }
                 }
@@ -1279,70 +1279,64 @@ fun SettingsScreen(
         val cacheLimitMb = if (cacheUnlimited) CACHE_UNLIMITED_STOP_MB else (cacheLimitBytes / (1024 * 1024)).toInt()
         val unlimitedLabel = stringResource(Res.string.song_cache_unlimited)
         val cacheLimitLabel = if (cacheUnlimited) unlimitedLabel else formatCacheSize(cacheLimitMb)
-        if ((host.hasSongCache || host.hasCacheClearing) && show(SettingsCategory.STORAGE)) SearchableSettingsGroup(search, header = if (searching) stringResource(Res.string.storage) else null) {
-            // The cached-songs folder and the size cap are Android's AudioCache; a host that only
-            // clears its caches (iOS) shows the two clear rows below.
-            if (host.hasSongCache) {
-                val showCacheFolderTitle = stringResource(Res.string.show_cache_folder)
-                row(showCacheFolderTitle, "cache", "cached songs", "library", "folder") {
-                    SettingsRow(
-                        icon = Icons.Rounded.Cached,
-                        title = showCacheFolderTitle,
-                        subtitle = stringResource(Res.string.show_cache_folder_subtitle),
-                        trailing = {
-                            Switch(
-                                checked = showCacheFolder,
-                                onCheckedChange = AppSettings::setShowCacheFolder,
-                                colors = SwitchDefaults.colors(
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            )
-                        },
-                        onClick = { AppSettings.setShowCacheFolder(!showCacheFolder) },
-                    )
-                }
-                val songCacheLimitTitle = stringResource(Res.string.song_cache_limit)
-                row(songCacheLimitTitle, "cache", "space", "unlimited") {
-                    SliderRow(
-                        icon = Icons.Rounded.Storage,
-                        title = songCacheLimitTitle,
-                        subtitle = when {
-                            cacheUnlimited -> stringResource(Res.string.song_cache_unlimited_subtitle)
-                            cacheLimitMb > CACHE_WARNING_MB ->
-                                stringResource(Res.string.song_cache_large_subtitle, cacheLimitLabel)
-                            else -> stringResource(Res.string.song_cache_limit_subtitle)
-                        },
-                        value = cacheLimitLabel,
-                        sliderValue = cacheLimitMb.toFloat(),
-                        onSliderValue = {
-                            AppSettings.setAudioCacheLimitBytes(it.roundToInt().toLong() * 1024 * 1024)
-                        },
-                        valueRange = (AppSettings.DEFAULT_CACHE_LIMIT_BYTES / (1024 * 1024)).toFloat()..
-                            CACHE_UNLIMITED_STOP_MB.toFloat(),
-                        steps = 19,
-                    )
-                }
+        if (host.hasSongCache && show(SettingsCategory.STORAGE)) SearchableSettingsGroup(search, header = if (searching) stringResource(Res.string.storage) else null) {
+            val showCacheFolderTitle = stringResource(Res.string.show_cache_folder)
+            row(showCacheFolderTitle, "cache", "cached songs", "library", "folder") {
+                SettingsRow(
+                    icon = Icons.Rounded.Cached,
+                    title = showCacheFolderTitle,
+                    subtitle = stringResource(Res.string.show_cache_folder_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = showCacheFolder,
+                            onCheckedChange = AppSettings::setShowCacheFolder,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setShowCacheFolder(!showCacheFolder) },
+                )
             }
-            if (host.hasCacheClearing) {
-                val clearSongCacheTitle = stringResource(Res.string.clear_song_cache)
-                row(clearSongCacheTitle, "cache", "free space") {
-                    SettingsRow(
-                        icon = Icons.Rounded.DeleteSweep,
-                        title = clearSongCacheTitle,
-                        subtitle = stringResource(Res.string.clear_song_cache_subtitle),
-                        onClick = { confirmClearSongCache = true },
-                    )
-                }
-                val clearImageCacheTitle = stringResource(Res.string.clear_image_cache)
-                row(clearImageCacheTitle, "cache", "artwork", "free space") {
-                    SettingsRow(
-                        icon = Icons.Rounded.DeleteSweep,
-                        title = clearImageCacheTitle,
-                        subtitle = stringResource(Res.string.clear_image_cache_subtitle),
-                        onClick = host::clearImageCache,
-                    )
-                }
+            val songCacheLimitTitle = stringResource(Res.string.song_cache_limit)
+            row(songCacheLimitTitle, "cache", "space", "unlimited") {
+                SliderRow(
+                    icon = Icons.Rounded.Storage,
+                    title = songCacheLimitTitle,
+                    subtitle = when {
+                        cacheUnlimited -> stringResource(Res.string.song_cache_unlimited_subtitle)
+                        cacheLimitMb > CACHE_WARNING_MB ->
+                            stringResource(Res.string.song_cache_large_subtitle, cacheLimitLabel)
+                        else -> stringResource(Res.string.song_cache_limit_subtitle)
+                    },
+                    value = cacheLimitLabel,
+                    sliderValue = cacheLimitMb.toFloat(),
+                    onSliderValue = {
+                        AppSettings.setAudioCacheLimitBytes(it.roundToInt().toLong() * 1024 * 1024)
+                    },
+                    valueRange = (AppSettings.DEFAULT_CACHE_LIMIT_BYTES / (1024 * 1024)).toFloat()..
+                        CACHE_UNLIMITED_STOP_MB.toFloat(),
+                    steps = 19,
+                )
+            }
+            val clearSongCacheTitle = stringResource(Res.string.clear_song_cache)
+            row(clearSongCacheTitle, "cache", "free space") {
+                SettingsRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = clearSongCacheTitle,
+                    subtitle = stringResource(Res.string.clear_song_cache_subtitle),
+                    onClick = { confirmClearSongCache = true },
+                )
+            }
+            val clearImageCacheTitle = stringResource(Res.string.clear_image_cache)
+            row(clearImageCacheTitle, "cache", "artwork", "free space") {
+                SettingsRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = clearImageCacheTitle,
+                    subtitle = stringResource(Res.string.clear_image_cache_subtitle),
+                    onClick = host::clearImageCache,
+                )
             }
         }
 
@@ -1700,15 +1694,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmClearSongCache = false },
             title = { Text(stringResource(Res.string.clear_song_cache_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        // Without the cached-songs folder there is no folder to warn about.
-                        if (host.hasSongCache) Res.string.clear_song_cache_warning
-                        else Res.string.clear_song_cache_warning_no_folder,
-                    ),
-                )
-            },
+            text = { Text(stringResource(Res.string.clear_song_cache_warning)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearSongCache = false

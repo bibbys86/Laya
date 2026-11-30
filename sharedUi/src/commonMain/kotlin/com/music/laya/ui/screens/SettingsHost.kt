@@ -36,8 +36,6 @@ interface SettingsHost {
     /** false hides "Export compatible downloads" (the Music/Laya folder), which only Android has. */
     val hasExportDownloads: Boolean get() = true
     val hasSongCache: Boolean get() = false
-    /** The "Clear song cache" and "Clear image cache" rows; on wherever [hasSongCache] is. */
-    val hasCacheClearing: Boolean get() = hasSongCache
     val hasBackgroundService: Boolean get() = false
     /**
      * false hides the rows that only drive Android's playback service: streaming quality ceilings,
