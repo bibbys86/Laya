@@ -967,6 +967,10 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
                     TrackLog.d("Laya", "iOS version handoff $mode at $resumeAt ms", about = s.videoId)
                     PlaybackTracker.onVersionSwapped(s, swapped)
                     queue = queue.toMutableList().also { it[at] = swapped }
+                    // The stats now describe the new version: [NerdStats.publish] refuses figures for any other id
+                    // than the last transition named, so without this the format the new version reports was
+                    // dropped and the quality line stayed blank until the listener left the track and came back.
+                    NerdStats.onTrackTransition(swapped.videoId)
                     hand(swapped, o, next = false, swap = mode == VersionPlaybackMode.SWAP)
                     if (mode == VersionPlaybackMode.START && resumeAt > 0) engine.seekTo(resumeAt)
                 }
