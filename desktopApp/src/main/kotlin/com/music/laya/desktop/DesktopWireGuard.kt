@@ -66,6 +66,10 @@ internal object DesktopWireGuard {
 
     private data class Session(val port: Int, val password: String)
 
+    /** Endpoint of the profile the running engine was started from; a later import doesn't move it. */
+    @Volatile var engineEndpoint: String? = null
+        private set
+
     @Volatile var state: State = State.Off
         private set
 
@@ -127,6 +131,31 @@ internal object DesktopWireGuard {
         val text = loadProfile()
         inspect(text).getOrNull()
     }.getOrNull()
+
+    /**
+     * The exit country of the saved profile, for the settings row: the last test's answer for this
+     * endpoint, else what the provider wrote in the file (Proton's last comment reads `# JP-FREE#27`
+     * or `# US-NY#12`). Null when neither says.
+     */
+    fun profileCountry(endpoint: String?): String? {
+        endpoint?.let { e -> preferences.get(countryKey(e), null)?.let { return it } }
+        return runCatching {
+            loadProfile().lineSequence()
+                .mapNotNull { PROVIDER_SERVER.matchEntire(it.trim())?.groupValues?.get(1) }
+                .lastOrNull()
+        }.getOrNull()
+    }
+
+    /** Remembers a tested exit country against the endpoint it was measured through. */
+    fun rememberCountry(endpoint: String?, country: String?) {
+        if (endpoint == null || country.isNullOrBlank()) return
+        runCatching { preferences.put(countryKey(endpoint), country.uppercase()) }
+    }
+
+    private fun countryKey(endpoint: String) = "proxy.wireguard.country." + endpoint.hashCode().toUInt().toString(16)
+
+    /** `# JP-FREE#27`, `# US-NY#12`, `# CH-US#1`: the first code is where the server is. */
+    private val PROVIDER_SERVER = Regex("""#\s*([A-Z]{2})(?:-[A-Z0-9]+)*#\d+""")
 
     private fun loadProfile(): String {
         val bytes = Files.readAllBytes(profileFile)
@@ -202,11 +231,13 @@ internal object DesktopWireGuard {
         } finally {
             random.fill(0)
         }
-        val port = lib.YTMUWGStart(loadProfile(), USER, password, -1, 0)
+        val profile = loadProfile()
+        val port = lib.YTMUWGStart(profile, USER, password, -1, 0)
         if (port !in 1..65535) {
             val status = take(lib, lib.YTMUWGStatus())
             error(field(status, "error")?.takeIf(String::isNotBlank) ?: "WireGuard did not start")
         }
+        engineEndpoint = runCatching { inspect(profile).getOrNull() }.getOrNull()
         return Session(port, password).also { session = it }
     }
 

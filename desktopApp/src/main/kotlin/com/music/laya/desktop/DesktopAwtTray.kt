@@ -12,14 +12,14 @@ internal object DesktopAwtTray {
 
     private val lock = Any()
     private var icon: TrayIcon? = null
-    private var image: BufferedImage? = null
+    private var image: java.awt.Image? = null
     private var tooltip: String = APP_NAME
 
     /** Whether this platform has a tray AWT can reach. */
     fun isSupported(): Boolean = runCatching { SystemTray.isSupported() }.getOrDefault(false)
 
     /** The logo, rasterised. */
-    fun setIcon(rendered: BufferedImage?) {
+    fun setIcon(rendered: java.awt.Image?) {
         if (rendered == null) return
         synchronized(lock) {
             image = rendered
@@ -35,7 +35,9 @@ internal object DesktopAwtTray {
                 val tray = runCatching { SystemTray.getSystemTray() }.getOrNull() ?: return@invokeLater
                 val art = image ?: blank(tray.trayIconSize.width.coerceAtLeast(16))
                 val created = TrayIcon(art, tooltip, DesktopTrayMenu.awtPopup()).apply {
-                    isImageAutoSize = true
+                    // macOS stretches an auto-sized image to a square slot; the template is drawn
+                    // at its menu-bar size already (see DesktopStatusNotifier.setIcon).
+                    isImageAutoSize = !DesktopPlatform.isMac
                     // Windows opens the menu on right-click itself; the left click is the shortcut
                     // back to the window, which is what every media player there does.
                     addActionListener { EventQueue.invokeLater(onActivate) }

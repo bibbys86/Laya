@@ -8830,6 +8830,7 @@ private fun DesktopWireGuardSettings() {
     val scope = rememberCoroutineScope()
     var hasProfile by remember { mutableStateOf(DesktopWireGuard.hasProfile()) }
     var endpoint by remember { mutableStateOf<String?>(null) }
+    var country by remember { mutableStateOf<String?>(null) }
     var enabled by remember { mutableStateOf(DesktopWireGuard.enabled) }
     var message by remember { mutableStateOf<Pair<String, Color>?>(null) }
     var testing by remember { mutableStateOf(false) }
@@ -8838,6 +8839,20 @@ private fun DesktopWireGuardSettings() {
         endpoint = if (hasProfile) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DesktopWireGuard.profileEndpoint() }
         } else null
+        country = if (hasProfile) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DesktopWireGuard.profileCountry(endpoint) }
+        } else null
+        // The tunnel this process runs on is already up: ask it where it exits, once, so the row
+        // names the real country rather than the file's label. No new connection is made.
+        if (hasProfile && DesktopWireGuard.state is DesktopWireGuard.State.Running &&
+            endpoint != null && DesktopWireGuard.engineEndpoint == endpoint
+        ) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DesktopWireGuard.test() }
+                .getOrNull()?.country?.takeIf { it.isNotBlank() }?.let { tested ->
+                    DesktopWireGuard.rememberCountry(endpoint, tested)
+                    country = tested.uppercase()
+                }
+        }
     }
     val ok = Color(0xFF5BD68A)
     val bad = Color(0xFFFF6B6B)
@@ -8856,7 +8871,7 @@ private fun DesktopWireGuardSettings() {
             androidx.compose.material.icons.Icons.Rounded.Lock,
             wgText("앱 전용 WireGuard", "App-only WireGuard"),
             if (hasProfile) {
-                wgText("프로필: ", "Profile: ") + (endpoint ?: "…")
+                wgText("프로필: ", "Profile: ") + (endpoint ?: "…") + (country?.let { " · $it" } ?: "")
             } else {
                 wgText("가져온 .conf 없음. 시스템 VPN 없이 Laya만 터널을 사용합니다.", "No .conf imported. Only Laya uses the tunnel; no system VPN.")
             },
@@ -8924,6 +8939,10 @@ private fun DesktopWireGuardSettings() {
                             testing = false
                             testResult = result.fold(
                                 onSuccess = { r ->
+                                    if (!r.country.isNullOrBlank() && endpoint != null && DesktopWireGuard.engineEndpoint == endpoint) {
+                                        DesktopWireGuard.rememberCountry(endpoint, r.country)
+                                        country = r.country.uppercase()
+                                    }
                                     val handshake = when (val age = r.handshakeAge) {
                                         null, -1L -> ""
                                         else -> wgText(" · 핸드셰이크 ${age}초 전", " · handshake ${age}s ago")

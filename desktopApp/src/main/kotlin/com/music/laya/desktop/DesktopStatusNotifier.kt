@@ -70,6 +70,15 @@ internal class DesktopStatusNotifierController(
 
     /** Hands the tray the application's own artwork. */
     fun setIcon(svg: ByteArray) {
+        if (DesktopPlatform.isMac) {
+            // The menu bar wants a monochrome template that macOS tints for light/dark and the
+            // highlighted state, like every other status item, not the coloured app tile.
+            System.setProperty("apple.awt.enableTemplateImages", "true")
+            val template = macTemplateSvg(svg)
+            val images = listOfNotNull(renderSvg(template, 22, 14)?.toImage(), renderSvg(template, 44, 28)?.toImage())
+            if (images.isNotEmpty()) DesktopAwtTray.setIcon(java.awt.image.BaseMultiResolutionImage(*images.toTypedArray()))
+            return
+        }
         if (!isLinuxSession()) {
             // AWT wants one image at the size the tray asks for, not a ladder of pixmaps for a
             // shell to choose from.
@@ -265,6 +274,18 @@ internal class DesktopStatusNotifierController(
 }
 
 /** The logo, rasterised at [size] and packed the way the protocol asks for it. */
+/**
+ * The logo as a macOS template: the white tile dropped, both strokes solid black (only alpha
+ * counts in a template), and the view cropped to the mark: about 70% of the bar's height, and
+ * only a sliver either side so the gap to its neighbours matches theirs (a square canvas left
+ * the narrow mark floating in a wider slot).
+ */
+private fun macTemplateSvg(svg: ByteArray): ByteArray = svg.decodeToString()
+    .replace(Regex("""<rect[^>]*/>"""), "")
+    .replace(Regex("""fill="url\(#[^)]*\)""""), "fill=\"#000000\"")
+    .replace(Regex("""width="1024" height="1024" viewBox="0 0 1024 1024""""), "width=\"560\" height=\"880\" viewBox=\"232 72 560 880\"")
+    .encodeToByteArray()
+
 /** The size Windows draws a tray icon at; AWT scales from it if it must. */
 private const val AWT_ICON_SIZE = 32
 
@@ -284,21 +305,21 @@ private fun TrayPixmap.toImage(): java.awt.image.BufferedImage {
     return image
 }
 
-private fun renderSvg(svg: ByteArray, size: Int): TrayPixmap? = runCatching {
+private fun renderSvg(svg: ByteArray, size: Int, width: Int = size): TrayPixmap? = runCatching {
     val dom = SVGDOM(Data.makeFromBytes(svg))
-    dom.setContainerSize(size.toFloat(), size.toFloat())
-    val surface = Surface.makeRasterN32Premul(size, size)
+    dom.setContainerSize(width.toFloat(), size.toFloat())
+    val surface = Surface.makeRasterN32Premul(width, size)
     // The container size alone does not resize an SVG that declares absolute width and height.
-    val intrinsic = dom.root?.width?.value?.takeIf { it > 0f } ?: size.toFloat()
+    val intrinsic = dom.root?.height?.value?.takeIf { it > 0f } ?: dom.root?.width?.value?.takeIf { it > 0f } ?: size.toFloat()
     surface.canvas.scale(size / intrinsic, size / intrinsic)
     dom.render(surface.canvas)
     val bitmap = Bitmap()
-    bitmap.allocPixels(ImageInfo.makeN32Premul(size, size))
+    bitmap.allocPixels(ImageInfo.makeN32Premul(width, size))
     if (!surface.readPixels(bitmap, 0, 0)) return@runCatching null
     val bytes = bitmap.readPixels() ?: return@runCatching null
 
-    val argb = ByteArray(size * size * 4)
-    for (pixel in 0 until size * size) {
+    val argb = ByteArray(width * size * 4)
+    for (pixel in 0 until width * size) {
         val at = pixel * 4
         val b = bytes[at]
         val g = bytes[at + 1]
@@ -309,7 +330,7 @@ private fun renderSvg(svg: ByteArray, size: Int): TrayPixmap? = runCatching {
         argb[at + 2] = g
         argb[at + 3] = b
     }
-    TrayPixmap(size, size, argb)
+    TrayPixmap(width, size, argb)
 }.getOrNull()
 
 /** A host picks whichever of these suits its bar; offering one forces a rescale. */

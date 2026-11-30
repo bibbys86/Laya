@@ -30,6 +30,8 @@ import org.jetbrains.compose.resources.painterResource
 
 fun main() {
     // First: the app-local WireGuard route is latched before any client or WebView exists.
+    // Read once when AWT first builds a status item: the menu-bar icon is a tinted template on macOS.
+    if (DesktopPlatform.isMac) System.setProperty("apple.awt.enableTemplateImages", "true")
     DesktopWireGuard.startAtLaunch()
     // Coil's own default OkHttp client follows the JVM ProxySelector but cannot answer the
     // WireGuard proxy's login, so every cover failed with 407. Images share the app's client.
