@@ -199,7 +199,9 @@ object StreamResolver {
         // that gets discarded has not run a line, so cancelling it fires no
         // requests and leaves no half-finished deferred behind.
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
-            resolveUncached(videoId)
+            // Remembered by the walk itself: a read-ahead caller cancelled by a skip used to leave a finished walk
+            // unrecorded, and playback then walked the same track again from nothing.
+            resolveUncached(videoId).also { remember(videoId, it.url) }
         }
         val running = synchronized(inFlightLock) { inFlight[videoId] ?: run { inFlight[videoId] = walk; null } }
         if (running != null) {
