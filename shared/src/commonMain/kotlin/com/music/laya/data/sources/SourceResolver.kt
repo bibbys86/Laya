@@ -1,6 +1,9 @@
 package com.music.laya.data.sources
 
+import com.music.laya.data.MonotonicClock
 import com.music.laya.data.TrackLog
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import com.music.laya.data.model.Song
 import com.music.laya.data.settings.AppSettings
 import com.music.laya.data.settings.AudioQuality
@@ -276,7 +279,27 @@ object SourceResolver {
         val request = requestForNow()
         // A source that failed this track in the player lately is not offered it again (PlaybackFailures).
         val skipped = PlaybackFailures.ruledOut(target)
-        val (source, stream) = bestAcross(rankedAbove(youtube.configId, active).filter { it.configId !in skipped }, target, request, late = late)
+        val ranked = rankedAbove(youtube.configId, active)
+        // The listener skipped to a track whose patient lookup was still running (or finished moments ago):
+        // that search is joined, not repeated. Its first answer that meets the request is taken, as a fresh
+        // search would; otherwise its final best. Nothing is handed to [late] from here — the warm-up already
+        // asked every source and waited for all of them.
+        joinableWarmUp(ranked, target, request)?.let { warm ->
+            val joined = awaitWarmUp(warm)
+            if (joined == null || joined.first.configId !in skipped) {
+                late?.complete(null)
+                val (source, stream) = joined ?: return null
+                TrackLog.d(
+                    TAG,
+                    "substituted: '${target.title}' served by ${source.displayName} over YouTube" +
+                        " at ${stream.format.summary} (joined the read-ahead lookup" +
+                        "${if (warm.result.isCompleted) ", already done" else ""})" +
+                        if (stream.belowRequest) " (below request)" else "",
+                )
+                return stream
+            }
+        }
+        val (source, stream) = bestAcross(ranked.filter { it.configId !in skipped }, target, request, late = late)
             ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -423,7 +446,9 @@ object SourceResolver {
             // slow module or addon backend holding the FLAC, so the next track
             // was pinned to JioSaavn's 320 and only reached lossless through a
             // mid-track upgrade — the break this lookup exists to avoid.
-            bestAcross(ranked, target, request, waitForAll = true) ?: return null
+            // Run as a shared warm-up, not under this call: a skip to this track cancels the caller (the
+            // queue moved), and playback then joins the same search instead of starting over — see [warmUpFor].
+            warmUpFor(ranked, target, request).result.await() ?: return null
         } else {
             val quick = ranked.filter { it.kind.worthPrefetching }
             if (quick.isEmpty()) return null
@@ -868,6 +893,87 @@ object SourceResolver {
      * A config that isn't in [active] ranks last: it is disabled or incomplete,
      * and everything that *is* enabled is worth trying ahead of it.
      */
+    /**
+     * A patient lookup for an upcoming track, owned by [warmScope] rather than by whoever asked for it.
+     *
+     * The read-ahead caller (Android's AudioCache job, iOS's next-track job) is cancelled the moment the
+     * listener skips to that track, and the lookup used to die with it: playback then searched every
+     * source again from nothing, which is the wait a skip felt like. Kept apart from its caller, the search
+     * runs on and playback joins it ([joinableWarmUp]); [early] carries its first answer that meets the
+     * request, so a joiner is not held until the slowest source gives up.
+     */
+    internal class WarmUp(
+        val startedAtMs: Long,
+        val early: CompletableDeferred<Pair<MusicSource, SourceStream>?>,
+        val result: Deferred<Pair<MusicSource, SourceStream>?>,
+    )
+
+    private val warmScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val warmLock = SynchronizedObject()
+    private val warmUps = HashMap<String, WarmUp>()
+
+    /** How long a finished warm-up's answer is reused: about a track's length, well inside stream URL lifetimes. */
+    private const val WARM_UP_REUSE_MS = 6 * 60 * 1000L
+
+    private fun warmKey(target: TrackMatcher.Target, request: StreamRequest, ranked: List<MusicSource>): String =
+        "$target|$request|${ranked.joinToString(",") { it.configId }}"
+
+    /** Running, or finished with an answer within [WARM_UP_REUSE_MS]; a finished miss is asked again. */
+    private fun WarmUp.reusable(now: Long): Boolean = when {
+        !result.isCompleted -> true
+        now - startedAtMs > WARM_UP_REUSE_MS -> false
+        else -> runCatching { result.getCompleted() }.getOrNull() != null
+    }
+
+    internal suspend fun warmUpFor(
+        ranked: List<MusicSource>,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+    ): WarmUp {
+        val key = warmKey(target, request, ranked)
+        // The caller's track tag (TrackLog.about) rides along; its Job does not, which is the point.
+        val context = currentCoroutineContext().minusKey(Job) + ioDispatcher
+        return synchronized(warmLock) {
+            val now = MonotonicClock.nowMs()
+            warmUps[key]?.takeIf { it.reusable(now) }?.let { return@synchronized it }
+            warmUps.entries.removeAll { !it.value.reusable(now) }
+            val early = CompletableDeferred<Pair<MusicSource, SourceStream>?>()
+            val result = warmScope.async(context) {
+                try {
+                    bestAcross(ranked, target, request, waitForAll = true, accept = { source, stream ->
+                        if (!stream.belowRequest) early.complete(source to stream)
+                        true
+                    })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    TrackLog.d(TAG, "warm-up lookup failed for '${target.title}': ${e.message}")
+                    null
+                } finally {
+                    early.complete(null)
+                }
+            }
+            WarmUp(now, early, result).also { warmUps[key] = it }
+        }
+    }
+
+    internal fun joinableWarmUp(
+        ranked: List<MusicSource>,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+    ): WarmUp? = synchronized(warmLock) {
+        warmUps[warmKey(target, request, ranked)]?.takeIf { it.reusable(MonotonicClock.nowMs()) }
+    }
+
+    /** The warm-up's first answer meeting the request, else its final best (null when nothing had the track). */
+    internal suspend fun awaitWarmUp(warm: WarmUp): Pair<MusicSource, SourceStream>? {
+        if (warm.result.isCompleted) return warm.result.await()
+        return select {
+            warm.early.onAwait { it ?: warm.result.await() }
+            warm.result.onAwait { it }
+        }
+    }
+
     private fun rankedAbove(configId: String, active: List<MusicSource>): List<MusicSource> =
         active.indexOfFirst { it.configId == configId }
             .let { if (it < 0) active.size else it }
