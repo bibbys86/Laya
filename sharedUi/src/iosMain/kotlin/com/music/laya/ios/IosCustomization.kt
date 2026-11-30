@@ -28,8 +28,6 @@ interface IosCustomizationNative {
     fun configureBrowser(store: WKWebsiteDataStore): Boolean
     fun applyLanguage(language: String)
     fun setCarScreenOn(enabled: Boolean)
-    /** Settings → Clear song cache: StreamCache's files nobody is reading; returns the bytes freed. */
-    fun clearStreamCache(): Long
 }
 
 object IosNative {

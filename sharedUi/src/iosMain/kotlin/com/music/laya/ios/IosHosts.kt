@@ -31,7 +31,6 @@ import platform.UIKit.UIUserInterfaceIdiomPad
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 /** Everything not overridden is hidden on iOS; Phase 5/6 fill in accounts, Listen Together, downloads. */
 internal object IosSettingsHost : SettingsHost {
@@ -51,47 +50,6 @@ internal object IosSettingsHost : SettingsHost {
     @Composable
     override fun versionName() =
         NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "1.0"
-
-    // The Storage rows BitChord iOS has (Settings → Clear song cache / Clear image cache). There is no
-    // cached-songs folder or size slider here: iOS's song cache is StreamCache's fixed 512 MB.
-    override val hasCacheClearing = true
-
-    /**
-     * StreamCache (Caches/laya-stream: addon and lossless streams, kept across launches). The track
-     * being read right now keeps its file; googlevideo audio is never cached on disk here.
-     */
-    override fun clearSongCache() {
-        cacheScope.launch {
-            val freed = runCatching { IosNative.host?.clearStreamCache() ?: 0L }
-                .onFailure { com.music.laya.data.TrackLog.w("Laya", "song cache clear failed: ${it.message}") }
-                .getOrDefault(0L)
-            com.music.laya.data.TrackLog.d("Laya", "song cache cleared: $freed bytes")
-            IosPlayerHost.showMessage(cleared(ko = "음악 캐시를 비웠어요", en = "Song cache cleared", freed))
-        }
-    }
-
-    /** Coil's memory and disk caches: artwork, artist pictures, signatures. */
-    override fun clearImageCache() {
-        cacheScope.launch {
-            val loader = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
-            val freed = loader.diskCache?.size ?: 0L
-            loader.memoryCache?.clear()
-            runCatching { loader.diskCache?.clear() }
-                .onFailure { com.music.laya.data.TrackLog.w("Laya", "image cache clear failed: ${it.message}") }
-            IosPlayerHost.showMessage(cleared(ko = "이미지 캐시를 비웠어요", en = "Image cache cleared", freed))
-        }
-    }
-
-    private val cacheScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + com.music.laya.platform.ioDispatcher)
-
-    private fun cleared(ko: String, en: String, bytes: Long): String {
-        val korean = com.music.laya.data.settings.IosCustomization.language.value == "ko"
-        val label = if (korean) ko else en
-        if (bytes <= 0L) return label
-        val mb = bytes / (1024.0 * 1024.0)
-        val size = if (mb >= 100) "${mb.toLong()} MB" else "${(mb * 10).toLong() / 10.0} MB"
-        return "$label · $size"
-    }
 }
 
 internal object IosAppUiHost : AppUiHost {
