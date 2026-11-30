@@ -121,6 +121,9 @@ private const val MAX_AUTOPLAY = 10
 
 /** How long a source ranked above YouTube gets before a track starts on YouTube regardless (Android's SUBSTITUTE_TIMEOUT_MS). */
 private const val SUBSTITUTE_TIMEOUT_MS = 20_000L
+
+/** How long the second track ahead waits before its lossless lookup, behind the next track's. */
+private const val SECOND_AHEAD_DELAY_MS = 3_000L
 /** How long a failed track waits for another source to find it before YouTube is asked instead. */
 private const val OTHER_SOURCE_TIMEOUT_MS = 8_000L
 /** Android's UPGRADE_MIN_REMAINING_MS: an upgrade this close to the end is not worth the swap. */
@@ -1119,6 +1122,43 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         preloaded = autoNext()
         val upcoming = queue.getOrNull(preloaded) ?: return engine.clearNext()
         nextJob = scope.launch { runCatching { resolveInto(upcoming, next = true) } }
+        warmYouTubeUrl(upcoming)
+        // The track after it as well, as Android reads two ahead (AudioCache.QUEUE_DEPTH): two quick skips
+        // in a row find the second one prepared too. Not under Repeat one, where the next track is this one.
+        if (preloaded != index) queue.getOrNull(preloaded + 1)?.let(::warmSecondAhead)
+    }
+
+    /**
+     * The second track ahead: its YouTube URL and its lossless lookup, but no engine item (the engine queues
+     * one). The lookup is SourceResolver's shared warm-up, so when this track moves up to next, or is skipped
+     * to, that same search is reused rather than started again. Started a little later so it does not
+     * compete with the next track's own lookup.
+     */
+    private fun warmSecondAhead(song: Song) {
+        warmYouTubeUrl(song)
+        val id = song.videoId
+        if (SourceRegistry.parseTrackKey(id) != null || IosDownloads.fileUrl(id) != null || IosOriginalVersion.isPinned(id)) return
+        if (!SourceResolver.canSubstituteForYouTube()) return
+        val target = TrackMatcher.targetOf(song)
+        scope.launch(ioDispatcher) {
+            delay(SECOND_AHEAD_DELAY_MS)
+            runCatching { SourceResolver.prefetchSubstitute(target, patient = true) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
+    }
+
+    /**
+     * YouTube's URL for [upcoming], fetched now and beside the lossless lookup rather than behind it. A skip
+     * races the lookup against YouTube; with the URL already known that race starts sound at once, and the
+     * FLAC (if one turns up) swaps in. Its own job, so the skip that cancels [nextJob] does not cancel this.
+     */
+    private fun warmYouTubeUrl(upcoming: Song) {
+        val id = upcoming.videoId
+        if (SourceRegistry.parseTrackKey(id) != null || IosDownloads.fileUrl(id) != null) return
+        scope.launch(ioDispatcher) {
+            runCatching { StreamResolver.resolve(id) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
     }
 
     // ---- Cast (Android's CastPlayback): this queue stays, the receiver owns the clock ----
