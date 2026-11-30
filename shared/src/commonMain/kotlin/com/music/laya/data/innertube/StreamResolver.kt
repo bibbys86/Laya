@@ -44,6 +44,15 @@ object StreamResolver {
     @Volatile
     var maxKbps: () -> Int = { Int.MAX_VALUE }
 
+    /** The listener says their account has YouTube Premium and wants its ~256kbps Opus (#22); see [InnerTubeXResolver.extract]. */
+    @Volatile
+    var premiumAudio: () -> Boolean = { false }
+
+    /** Drops the remembered stream URLs, so the next play resolves afresh: for a setting that changes the pick. */
+    fun forgetResolved() {
+        recent.clear()
+    }
+
 
     private const val TAG = "Laya"
 
@@ -270,7 +279,7 @@ object StreamResolver {
             // — ExoPlayer's, the service's, read-ahead's — are answered from
             // memory instead of each one asking InnerTubeX and extracting three
             // times against a refusal that is never going to soften.
-            permanentReason(e)?.let { reason ->
+            (permanentReason(e) ?: refusedByYouTube(videoId))?.let { reason ->
                 rememberUnplayable(videoId, reason)
                 TrackLog.w(TAG, "$videoId is not playable: $reason; not asking again for 10 minutes")
                 throw PermanentlyUnplayableException(reason)
@@ -340,7 +349,7 @@ object StreamResolver {
         val skip = mutableSetOf<String>()
         repeat(INNERTUBEX_ATTEMPTS) { attempt ->
             val found = try {
-                InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a, uploaded)
+                InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a, uploaded, premiumAudio())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -373,7 +382,7 @@ object StreamResolver {
     private suspend fun askAsUpload(videoId: String, maxKbps: Int, requireM4a: Boolean): Stream? {
         TrackLog.d(TAG, "first stream for $videoId was refused; asking as an upload")
         val found = try {
-            InnerTubeXResolver.extract(videoId, maxKbps, emptySet(), requireM4a, uploaded = true)
+            InnerTubeXResolver.extract(videoId, maxKbps, emptySet(), requireM4a, uploaded = true, premium = premiumAudio())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -893,6 +902,17 @@ object StreamResolver {
      * listener eventually sees, and "This video is age-restricted" is a
      * different thing to be told than `ERROR_CODE_IO_UNSPECIFIED`.
      */
+    /**
+     * YouTube's own reason when it refuses [videoId], asked once after every path failed (#45). Without it a refused
+     * track was a failure worth retrying: the player walked the clients again and again while the screen said it was
+     * upgrading quality. Null when YouTube says it plays, or does not answer: then it is a failure like any other.
+     */
+    private suspend fun refusedByYouTube(videoId: String): String? {
+        val answer = InnerTubeXResolver.playability(videoId) ?: return null
+        TrackLog.w(TAG, "YouTube on $videoId: ${answer.status}${answer.reason?.let { " ($it)" } ?: ""}")
+        return if (answer.refused) answer.reason ?: answer.status else null
+    }
+
     private fun permanentReason(e: Throwable): String? = when (e) {
         is PermanentlyUnplayableException -> e.message ?: "This track cannot be played"
         // ExoPlayer and the coroutine machinery both wrap freely, and the

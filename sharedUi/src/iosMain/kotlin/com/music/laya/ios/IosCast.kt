@@ -132,7 +132,7 @@ internal fun IosCastDialog(hazeState: HazeState, onDismiss: () -> Unit) {
         onDispose { IosCast.native?.discover(false) }
     }
     LaunchedEffect(cast.connectedName, picked) { if (picked && cast.connectedName != null) onDismiss() }
-    PlayerDrawer(hazeState = hazeState, title = "Cast", onDismiss = onDismiss) {
+    PlayerDrawer(hazeState = hazeState, title = iosText("캐스트", "Cast"), onDismiss = onDismiss) {
         Text("Play on a Chromecast or Google Cast speaker", color = Color.White.copy(alpha = 0.7f), fontSize = 12.5.sp)
         Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
             if (devices.isEmpty()) {
@@ -146,7 +146,7 @@ internal fun IosCastDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                 val here = cast.casting && cast.connectedName == d.name
                 Row(Modifier.fillMaxWidth().clickable(enabled = !here) { picked = true; IosCast.native?.connect(d.id) }.padding(vertical = 12.dp)) {
                     Text(d.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W600, modifier = Modifier.weight(1f))
-                    Text(if (here) "Casting" else if (cast.connecting) "Connecting…" else "", color = Color.White.copy(alpha = 0.7f), fontSize = 12.5.sp)
+                    Text(if (here) iosText("캐스팅 중", "Casting") else if (cast.connecting) iosText("연결 중…", "Connecting…") else "", color = Color.White.copy(alpha = 0.7f), fontSize = 12.5.sp)
                 }
             }
             if (cast.casting) {

@@ -135,6 +135,13 @@ interface PlayerHost {
 
     val supportsExpandedPlayerLayout: Boolean get() = false
 
+    /**
+     * Whether a large window picks its player by its proportions ([expandedPlayerShape]) rather than taking the
+     * tablet player whenever it is big enough. Android's tablets and foldables come in every shape; the iPad's
+     * tablet player is drawn for the iPad's own (#20).
+     */
+    val expandedPlayerByAspect: Boolean get() = false
+
     /** An unfolded phone (iPhone Duo): wide like a tablet, but nearly square and with a side status column. */
     val isExpandedPhone: Boolean get() = false
 

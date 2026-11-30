@@ -90,6 +90,7 @@ fun MainViewController(
         defaultFontSize = if (platform.UIKit.UIDevice.currentDevice.userInterfaceIdiom == platform.UIKit.UIUserInterfaceIdiomPad) 48 else 34)
     IosNative.host?.applyLanguage(com.music.laya.data.settings.IosCustomization.language.value)
     IosNative.host?.setCarScreenOn(com.music.laya.data.settings.IosCustomization.keepCarScreenOn.value)
+    IosCacheCleaner.clearIfDue()
     // Falls back to the built-in signature server when a saved one is down.
     kotlinx.coroutines.MainScope().launch { com.music.laya.data.canvas.ArtistSignatureRepository.refreshServer() }
     // The device's own listening record (Replay), under Application Support the way Android keeps it in filesDir.

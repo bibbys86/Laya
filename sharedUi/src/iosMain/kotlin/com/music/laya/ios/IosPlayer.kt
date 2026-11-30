@@ -1075,7 +1075,14 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
                     println("IosPlayer: ${it.message ?: it}")
                     if (it is StreamResolver.PermanentlyUnplayableException) {
                         isLoading = false
-                        IosPlayerHost.showMessage("Can't play ${song.title}")
+                        // Nothing will play it: no "upgrading quality" left on the screen while the other sources' lookup ends.
+                        NerdStats.onLosslessRaceEnd(song.videoId)
+                        val ko = com.music.laya.data.settings.IosCustomization.language.value == "ko"
+                        val why = it.message?.takeIf { m -> m.isNotBlank() }
+                        IosPlayerHost.showMessage(
+                            if (ko) "'${song.title}'은(는) 재생할 수 없어요" + (why?.let { w -> ": $w" } ?: "")
+                            else "Can't play ${song.title}" + (why?.let { w -> ": $w" } ?: ""),
+                        )
                     } else recover(song, it.message ?: "resolve failed", 0)
                 }
                 .onSuccess { if (fromMs > 0) engine.seekTo(fromMs); announce(); preResolveNext(); topUpAutoplay() }
@@ -1428,6 +1435,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         if (durationMs > 0 && at >= durationMs - 3_000) { TrackLog.d("Laya", "broke at the end ($reason); moving on", about = failed.videoId); return onEnded() }
         if (++recoverCount > MAX_RECOVERIES) {
             TrackLog.w("Laya", "gave up after $MAX_RECOVERIES retries: $reason", about = failed.videoId)
+            NerdStats.onLosslessRaceEnd(failed.videoId)
             isLoading = false
             isPlaying = false
             pendingMs = at // Play tries again from here

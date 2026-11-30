@@ -23,6 +23,9 @@ object IosCustomization {
     val koreanWeight = MutableStateFlow(800)
     val latinSize = MutableStateFlow(34)
     val latinWeight = MutableStateFlow(800)
+    /** Days between automatic cache clears on iOS, one of [CACHE_AUTO_CLEAR_DAYS]; 0 is off (#27). */
+    val cacheAutoClearDays = MutableStateFlow(0)
+    val CACHE_AUTO_CLEAR_DAYS = listOf(0, 1, 7, 30)
 
     fun install(settings: Settings, defaultLanguage: String, defaultFontSize: Int = 34, keyPrefix: String = "ios_") {
         prefix = keyPrefix
@@ -44,7 +47,19 @@ object IosCustomization {
             val range = if (key.endsWith("size")) 18..52 else 100..900
             flow.value = settings.getInt("$prefix$key", if (key.endsWith("size")) defaultFontSize else 800).coerceIn(range)
         }
+        cacheAutoClearDays.value = settings.getInt("${prefix}cache_auto_clear_days", 0).takeIf { it in CACHE_AUTO_CLEAR_DAYS } ?: 0
     }
+
+    fun setCacheAutoClearDays(days: Int) {
+        if (days !in CACHE_AUTO_CLEAR_DAYS) return
+        store?.putInt("${prefix}cache_auto_clear_days", days)
+        cacheAutoClearDays.value = days
+    }
+
+    /** When the cache was last cleared, by hand or automatically; 0 before the first time. */
+    var cacheClearedAtMs: Long
+        get() = store?.getLong("${prefix}cache_cleared_at", 0L) ?: 0L
+        set(value) { store?.putLong("${prefix}cache_cleared_at", value) }
 
     fun set(key: String, flow: MutableStateFlow<Boolean>, value: Boolean) { store?.putBoolean("$prefix$key", value); flow.value = value }
     fun set(key: String, flow: MutableStateFlow<Int>, value: Int) {

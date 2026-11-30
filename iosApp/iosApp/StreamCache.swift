@@ -46,6 +46,19 @@ final class StreamCache {
         return entry.flacInfo != nil
     }
 
+    /// Every cached file no reader holds: Settings' Clear cache and its automatic clearing (#27). The one playing,
+    /// and anything else being read, is kept and goes on downloading.
+    func clearIdle() {
+        lock.lock(); defer { lock.unlock() }
+        let inUse = Set(entries.values.filter { $0.inUse }.map { $0.path })
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "bin" && !inUse.contains(file) {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: Entry.lengthRecord(for: file))
+        }
+        entries = entries.filter { inUse.contains($0.value.path) }
+    }
+
     /// Oldest files out until the folder fits the cap; files a reader holds are kept. Called with `lock` held.
     private func evict() {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]

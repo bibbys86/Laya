@@ -75,3 +75,13 @@
 "WG_UNSUPPORTED_TITLE" = "지원되지 않음";
 "WG_USERNAME" = "사용자 이름";
 "WG_YES" = "예";
+
+
+/* Siri and Shortcuts playback (LayaPlayIntents.swift) */
+"INTENT_PLAY" = "재생";
+"INTENT_PLAY_DESCRIPTION" = "Laya를 이어서 재생하거나, 검색어와 가장 잘 맞는 곡을 재생합니다.";
+"INTENT_SEARCH_PLAY" = "검색해서 재생";
+"INTENT_SEARCH_PLAY_DESCRIPTION" = "곡, 아티스트, 앨범을 검색해 가장 잘 맞는 곡을 재생합니다.";
+"INTENT_QUERY" = "검색어";
+"INTENT_QUERY_PROMPT" = "무엇을 재생할까요?";
+"INTENT_NOTHING_PLAYED" = "재생할 곡이 없습니다";

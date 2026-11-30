@@ -42,7 +42,9 @@ import platform.UIKit.UIPasteboard
 
 /** Android's "Copy log": the same TrackLog export (header, NerdStats, the track's resolver/source/player lines) on the pasteboard. Returns the line count. */
 internal suspend fun copyTrackLog(song: Song): Int {
-    val text = TrackLog.forTrack(song, NerdStats.current.value)
+    // The Dynamic Island / lock screen association goes along: why tapping it may not open Laya (#27).
+    val text = TrackLog.forTrack(song, NerdStats.current.value) +
+        (IosNative.host?.nowPlayingDiagnostics()?.let { "\n\n$it\n" } ?: "")
     UIPasteboard.generalPasteboard.string = text
     return text.lines().count()
 }

@@ -752,6 +752,8 @@
     <string name="your_lyrics_card">나의 가사 카드</string>
     <string name="no_internet_connection">인터넷에 연결되어 있지 않습니다</string>
     <string name="something_went_wrong">문제가 발생했습니다</string>
+    <string name="network_blocked_by_google">Google이 이 네트워크의 요청을 잠시 막았습니다. 잠시 후 다시 시도하거나 다른 프록시 서버로 바꿔 보세요.</string>
+    <string name="request_failed_status">요청에 실패했습니다 (%1$d)</string>
     <string name="video_quality">동영상 화질</string>
     <string name="video_quality_auto">자동</string>
     <string name="switch_to_audio">오디오로 전환</string>

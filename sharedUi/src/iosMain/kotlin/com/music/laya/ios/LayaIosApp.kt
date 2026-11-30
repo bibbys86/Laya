@@ -265,6 +265,31 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
         player.play(entries, at, mixContinuation)
         if (com.music.laya.data.settings.IosCustomization.openPlayer.value) sheetMotion.open()
     }
+    /**
+     * The song's radio (#29), as Android's startRadio: YouTube Music's related tracks after it. Loaded before the
+     * player is touched, so a failed request leaves the queue that is playing alone. A track from another source
+     * seeds the radio with its YouTube match.
+     */
+    fun startRadio(song: Song) {
+        if (com.music.laya.data.listentogether.ListenTogether.state.value.controlsLocked) return
+        scope.launch {
+            val seed = com.music.laya.playback.youtubeSeedFor(song)
+            val related = seed?.let { YtMusicRepository.radio(it).getOrNull() }.orEmpty()
+                .filter { it.videoId != seed && it.videoId != song.videoId }
+                .distinctBy { it.videoId }
+            if (related.isEmpty()) {
+                val ko = com.music.laya.data.settings.IosCustomization.language.value == "ko"
+                IosPlayerHost.showMessage(if (ko) "라디오를 불러오지 못했습니다" else "Couldn't load the radio")
+                return@launch
+            }
+            val queue = (listOf(song) + related).map {
+                it.copy(radioName = song.title, playbackSource = song.title, playbackSourceId = song.videoId,
+                    playbackSourceType = com.music.laya.data.model.PlaybackSourceType.SHARED_LINK)
+            }
+            player.play(queue, 0)
+            if (com.music.laya.data.settings.IosCustomization.openPlayer.value) sheetMotion.open()
+        }
+    }
     sheetMotion.windowInfo = LocalWindowInfo.current
     sheetMotion.flingVelocity = with(LocalDensity.current) { PLAYER_PULL_FLING_VELOCITY.toPx() }
     val signedIn by IosAuth.signedIn.collectAsState()
@@ -380,7 +405,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                 }
                 if (page.isEmpty) UiState.Error(getString(Res.string.library_empty)) else UiState.Success(page.copy(likedContinuation = null))
             },
-            onFailure = { UiState.Error(it.message ?: "Error") },
+            onFailure = { UiState.Error(friendly(it)) },
         )
     }
     val sessionVersion by IosAuth.sessionVersion.collectAsState()
@@ -395,7 +420,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
         scope.launch {
             val songs = YtMusicRepository.history().fold(
                 { if (it.isEmpty()) UiState.Error(getString(Res.string.history_empty)) else UiState.Success(it) },
-                { UiState.Error(it.message ?: "Error") },
+                { UiState.Error(friendly(it)) },
             )
             stack = stack.map { if (it === loading) IosPage.History(songs) else it }
         }
@@ -692,7 +717,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
         results = UiState.Loading
         results = YtMusicRepository.searchPage(query, filter, anonymous).fold(
             { searchContinuation = it.continuation; UiState.Success(it.rows) },
-            { UiState.Error(it.message ?: "Error") },
+            { UiState.Error(friendly(it)) },
         )
     }
     fun onQueryChange(value: String) {
@@ -1035,6 +1060,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                             },
                                             onArtistClick = { id, name -> openDetail(id, name, "Artist", null, BrowseType.ARTIST) },
                                             onAddSuggested = {}, // needs sign-in
+                                            onDownloadSongs = { songs -> IosDownloads.enqueueAll(songs.filterNot { it.isUnresolvedSpotify }) },
                                             contentPadding = noPadding,
                                             activeShelf = activeShelf,
                                             onActiveShelfChange = { activeShelf = it },
@@ -1194,7 +1220,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                 onRefresh = { scope.launch { loadHome() } },
                                 pullState = homePull,
                                 contentPadding = noPadding,
-                                title = "Listen now",
+                                title = iosText("지금 듣기", "Listen now"),
                                 signedIn = signedIn,
                                 onSignIn = { loginGate = true },
                                 currentSong = song,
@@ -1245,7 +1271,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                     LibraryLink(
                                         item = ShelfItem(
                                             title = stringResource(Res.string.downloads),
-                                            subtitle = "Downloaded songs",
+                                            subtitle = iosText("다운로드한 곡", "Downloaded songs"),
                                             thumbnailUrl = null,
                                             videoId = null,
                                             browseId = DOWNLOADS_BROWSE_ID,
@@ -1699,6 +1725,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                             },
                             onPlayNext = { player.playNext(m) },
                             onAddToQueue = { player.addToQueue(m) },
+                            onStartRadio = { startRadio(m) },
                             // Pushed over whatever is under the player, which closes so the page is seen.
                             onOpenAlbum = { sheetMotion.close(); openDetail(it, m.albumName ?: m.title, m.artist, m.thumbnailUrl, BrowseType.ALBUM) },
                             onOpenArtist = { sheetMotion.close(); openDetail(it, m.artist, "Artist", null, BrowseType.ARTIST) },

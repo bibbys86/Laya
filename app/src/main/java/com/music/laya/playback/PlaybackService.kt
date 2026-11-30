@@ -79,6 +79,7 @@ import kotlinx.coroutines.guava.future
 import com.music.laya.playback.audio.DspChain
 import com.music.laya.playback.cast.CastController
 import com.music.laya.playback.cast.CastPlayback
+import com.music.laya.playback.cast.CastRelay
 import com.music.laya.playback.cast.CastSink
 import com.music.laya.playback.cast.RemoteSpeaker
 import com.music.laya.playback.cast.Speakers
@@ -1952,12 +1953,35 @@ class PlaybackService : MediaLibraryService() {
         val uri = item.localConfiguration?.uri ?: return@withContext null
         val resolver = streamResolver ?: return@withContext null
         val resolved = resolver.resolveDataSpec(DataSpec(uri)).uri
-        if (resolved.scheme != "http" && resolved.scheme != "https") {
-            null
-        } else {
-            CastStream(resolved.toString(), CastPlayback.mimeTypeOf(resolved))
-        }
+        if (resolved.scheme == "http" || resolved.scheme == "https") return@withContext castable(resolved)
+        // A downloaded track plays from a file on this phone, which a receiver cannot reach: it was refused with
+        // "can't cast this track", which is why some songs cast and others not (#28). Its remote stream is resolved
+        // instead, the way a track that was never downloaded is (BitChord #1085). Only for a download of a known
+        // YouTube id; a device file has nothing to fall back to.
+        val videoId = item.mediaId.takeIf { it.isNotBlank() && (uri.scheme == "file" || uri.scheme == "content") }
+            ?.takeIf { Downloads.saved.value.containsKey(it) }
+            ?: return@withContext null
+        runCatching { resolver.resolveDataSpec(DataSpec(Uri.parse("laya://watch?v=$videoId"))).uri }
+            .getOrNull()
+            ?.takeIf { it.scheme == "http" || it.scheme == "https" }
+            ?.let(::castable)
     }
+
+    /**
+     * What the receiver is handed for a resolved stream. Behind the in-app proxy the URL was asked for from the
+     * proxy's address and is tied to it, so the receiver gets it through this phone instead ([CastRelay], #28).
+     * Without one, or with no local network address to serve on, the URL itself, as before.
+     */
+    private fun castable(stream: Uri): CastStream {
+        val mime = CastPlayback.mimeTypeOf(stream)
+        if (com.music.laya.data.Http.configuredRoute.kind == com.music.laya.data.AppProxyKind.DIRECT) {
+            return CastStream(stream.toString(), mime)
+        }
+        val relayed = CastRelay.lanAddress()?.let { castRelay.urlFor(stream.toString(), it) }
+        return CastStream(relayed ?: stream.toString(), mime)
+    }
+
+    private val castRelay by lazy { CastRelay(client = { com.music.laya.data.Http.client }) }
 
     private fun createCrossfadeController() = CrossfadeController(
             scope,

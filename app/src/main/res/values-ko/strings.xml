@@ -39,6 +39,9 @@
   <string name="saved_to_youtube_music">YouTube Music에 저장됨</string>
   <string name="sign_in">로그인</string>
   <string name="sign_out">로그아웃</string>
+    <string name="youtube_premium_audio">YouTube Premium 오디오</string>
+    <string name="youtube_premium_audio_subtitle">Premium 구독 중: 기본 160kbps 대신 약 256kbps의 고음질 Opus로 재생합니다</string>
+    <string name="youtube_premium_audio_footer">YouTube Premium 계정으로 로그인해야 적용됩니다. Premium이 아니면 기본 160kbps로 재생됩니다.</string>
   <string name="signed_in">로그인됨</string>
   <string name="not_signed_in">로그인하지 않음</string>
   <string name="retry">다시 시도</string>

@@ -39,6 +39,9 @@
     <string name="saved_to_youtube_music">Saved to YouTube Music</string>
     <string name="sign_in">Sign in</string>
     <string name="sign_out">Sign out</string>
+    <string name="youtube_premium_audio">YouTube Premium audio</string>
+    <string name="youtube_premium_audio_subtitle">I have Premium: stream the higher-quality ~256 kbps Opus instead of the standard 160 kbps</string>
+    <string name="youtube_premium_audio_footer">Needs a YouTube Premium account signed in. Without Premium it plays the standard 160 kbps.</string>
     <string name="signed_in">Signed in</string>
     <string name="not_signed_in">Not signed in</string>
     <string name="retry">Retry</string>

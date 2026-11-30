@@ -29,6 +29,7 @@ import kotlin.math.roundToInt
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import kotlinx.cinterop.useContents
+import platform.AVFoundation.allowsExternalPlayback
 import platform.AVFoundation.presentationSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -97,6 +98,8 @@ private class CanvasPlayer(url: String) {
     // composable also pauses the clip itself whenever the app leaves the foreground (see the play gate).
     private var player: AVQueuePlayer? = AVQueuePlayer().apply {
         muted = true
+        // A silent loop: never sent to an AirPlay video receiver (#26), which would show it and leave the music.
+        allowsExternalPlayback = false
         preventsDisplaySleepDuringVideoPlayback = false
         audiovisualBackgroundPlaybackPolicy = AVPlayerAudiovisualBackgroundPlaybackPolicyPauses
     }

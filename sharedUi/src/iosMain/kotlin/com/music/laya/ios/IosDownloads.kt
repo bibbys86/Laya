@@ -203,6 +203,24 @@ internal object IosDownloads {
         }
     }
 
+    /** A whole playlist or album (#24): queues the songs not saved or on their way yet, and says how many. */
+    fun enqueueAll(songs: List<Song>) {
+        val ko = com.music.laya.data.settings.IosCustomization.language.value == "ko"
+        if (!AppSettings.downloadsAllowedNow) {
+            IosPlayerHost.showMessage(if (ko) "Wi-Fi 연결 후 다운로드할 수 있습니다 (설정 > 다운로드)" else "Waiting for Wi-Fi (see Settings, Downloads)")
+            return
+        }
+        val todo = songs.distinctBy { it.videoId }.filter { it.videoId !in jobs && fileUrl(it.videoId) == null }
+        todo.forEach(::enqueue)
+        IosPlayerHost.showMessage(
+            when {
+                todo.isEmpty() -> if (ko) "이미 모두 다운로드했습니다" else "Already downloaded"
+                ko -> "${todo.size}곡 다운로드를 시작합니다"
+                else -> "Downloading ${todo.size} songs"
+            },
+        )
+    }
+
     fun cancel(videoId: String) { jobs[videoId]?.cancel() }
 
     fun dismissFailure(videoId: String) { if (_active.value[videoId] is IosDownloadState.Failed) clear(videoId) }

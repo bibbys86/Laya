@@ -38,6 +38,7 @@ final class CustomizationNative: NSObject, IosCustomizationNative {
     }
 
     func proxyConfiguredReady() -> Bool { YTMUWGSettingEnabled() && proxyReady() }
+    func nowPlayingDiagnostics() -> String { LayaNowPlayingDiagnostics() }
 
     func proxyReady() -> Bool {
         let current = UserDefaults.standard.dictionary(forKey: "LayaWireGuard") ?? [:]

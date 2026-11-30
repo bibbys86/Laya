@@ -516,6 +516,8 @@ abstract class BundleWearApk : DefaultTask() {
         out.mkdirs()
         val apk = apks.asFileTree.matching { include("*.apk") }.files.singleOrNull()
             ?: throw GradleException("Expected exactly one watch APK in ${apks.files}")
+        // A watch will not install an unsigned APK (INSTALL_PARSE_FAILED_NO_CERTIFICATES, #30).
+        if (apk.name.endsWith("-unsigned.apk")) throw GradleException("The watch APK is unsigned: $apk")
         val target = out.resolve("LayaWear.apk")
         apk.copyTo(target, overwrite = true)
         val digest = MessageDigest.getInstance("SHA-256")

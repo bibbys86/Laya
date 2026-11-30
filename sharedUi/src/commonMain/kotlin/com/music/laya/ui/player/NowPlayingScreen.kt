@@ -1555,9 +1555,17 @@ fun NowPlayingScreen(
     // A Duo open, either way up: always the sleeve on the left and the controls on the right, the shape its first
     // build had (#18), not the tablet player's stacked portrait. Folded it is a phone, and plays like one.
     val duoPlayer = PlayerPlatform.host.isUnfoldedPhone
-    val tabletPlayer = !duoPlayer &&
+    // Android picks by the window's proportions (#20); the iPad takes the tablet player whenever it fits.
+    val expandedShape = if (!duoPlayer && PlayerPlatform.host.expandedPlayerByAspect) {
+        expandedPlayerShape(windowWidth, windowHeight)
+    } else null
+    val tabletPlayer = !duoPlayer && if (PlayerPlatform.host.expandedPlayerByAspect) {
+        expandedShape == ExpandedPlayerShape.Tablet
+    } else {
         tabletPlayerLayoutAvailable(PlayerPlatform.host.supportsExpandedPlayerLayout, windowWidth, windowHeight)
-    val landscape = duoPlayer || landscapePlayerAvailable(windowWidth, windowHeight)
+    }
+    val landscape = duoPlayer || expandedShape == ExpandedPlayerShape.TwoColumn ||
+        (expandedShape != ExpandedPlayerShape.Phone && landscapePlayerAvailable(windowWidth, windowHeight))
     val playerActions: @Composable () -> Unit = {
         if (tabletPlayer) {
             TabletPlayerActionRow(lyricsOpen, queueOpen, autoplayEnabled, accountName,

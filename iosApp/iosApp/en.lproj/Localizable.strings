@@ -75,3 +75,13 @@
 "WG_UNSUPPORTED_TITLE" = "Not supported";
 "WG_USERNAME" = "User name";
 "WG_YES" = "yes";
+
+
+/* Siri and Shortcuts playback (LayaPlayIntents.swift) */
+"INTENT_PLAY" = "Play";
+"INTENT_PLAY_DESCRIPTION" = "Resume Laya, or play the best match for a search.";
+"INTENT_SEARCH_PLAY" = "Search and play";
+"INTENT_SEARCH_PLAY_DESCRIPTION" = "Play the best match for a song, artist or album.";
+"INTENT_QUERY" = "Search";
+"INTENT_QUERY_PROMPT" = "What should Laya play?";
+"INTENT_NOTHING_PLAYED" = "Nothing to play";

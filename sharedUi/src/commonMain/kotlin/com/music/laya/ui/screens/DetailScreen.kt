@@ -333,6 +333,12 @@ fun DetailScreen(
      */
     folder: DetailFolder? = null,
     /**
+     * Saves every song on this page for offline play. Null hides the button, as on
+     * platforms whose playlist menu already offers it (Android's "Download all").
+     * A device folder uses its own [DetailFolder.onDownload] instead.
+     */
+    onDownloadSongs: ((List<Song>) -> Unit)? = null,
+    /**
      * Set while this playlist's songs are being rearranged: drawn in place of
      * the track list, over the same page colour, and handed the page's
      * [ArtworkPalette] so it reads as this page rather than a sheet over it.
@@ -560,7 +566,7 @@ fun DetailScreen(
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
-                        onDownloadAll = folder?.onDownload?.let { download -> { download(songs) } },
+                        onDownloadAll = (folder?.onDownload ?: onDownloadSongs)?.let { download -> { download(songs) } },
                     )
                 }
             }
@@ -1055,6 +1061,14 @@ private fun ReleaseHeader(
                         onClick = {},
                         size = RELEASE_SIDE_BUTTON,
                         enabled = false,
+                    )
+                }
+                onDownloadAll?.let {
+                    CircleIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = stringResource(Res.string.download_all),
+                        onClick = it,
+                        size = RELEASE_SIDE_BUTTON,
                     )
                 }
             }

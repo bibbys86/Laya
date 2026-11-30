@@ -15,6 +15,7 @@ import com.music.laya.ui.screens.RowDivider
 import com.music.laya.data.settings.AppSettings
 import com.music.laya.data.settings.IosCustomization as Prefs
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import platform.WebKit.WKWebsiteDataStore
 
 /** Native capabilities supplied before the first Kotlin view or request is created. */
@@ -28,6 +29,8 @@ interface IosCustomizationNative {
     fun configureBrowser(store: WKWebsiteDataStore): Boolean
     fun applyLanguage(language: String)
     fun setCarScreenOn(enabled: Boolean)
+    /** The Now Playing to app association's state, appended to Copy log (#27). */
+    fun nowPlayingDiagnostics(): String
 }
 
 object IosNative {
@@ -95,6 +98,7 @@ internal fun IosCustomizationScreen(bottom: androidx.compose.ui.unit.Dp) {
             "Downloads existing and new liked songs. Unliking keeps downloaded files.")) {
             toggle("좋아요 곡 자동 다운로드", "Download liked songs", "download_likes", Prefs.downloadLikes)
         }
+        StorageGroup()
         SettingsGroup(header = "CarPlay") {
             toggle("연결 중 화면 켜짐 유지", "Keep iPhone awake while connected", "keep_car_screen_on", Prefs.keepCarScreenOn)
         }
@@ -140,4 +144,56 @@ private val nativeLabels = mapOf(
 internal fun iosLabel(english: String): String {
     val language by Prefs.language.collectAsState()
     return if (language == "ko") nativeLabels[english] ?: english else english
+}
+
+/** Clear cache, and how often it clears itself (#27). Downloads are kept; see [IosCacheCleaner]. */
+@Composable
+private fun StorageGroup() {
+    val scope = rememberCoroutineScope()
+    var size by remember { mutableStateOf<Long?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { size = IosCacheCleaner.sizeBytes() }
+    val cleared = iosText("캐시를 지웠습니다", "Cache cleared")
+    @Composable fun every(days: Int) = when (days) {
+        1 -> iosText("매일", "Daily")
+        7 -> iosText("매주", "Weekly")
+        30 -> iosText("매월", "Monthly")
+        else -> iosText("안 함", "Off")
+    }
+    SettingsGroup(header = iosText("저장 공간", "Storage"), footer = iosText(
+        "이미지, 스트리밍 음원, 가사 번역 등 임시 파일을 지웁니다. 다운로드한 곡과 지금 재생 중인 곡은 지우지 않습니다.",
+        "Clears images, streamed audio, lyrics translations and other temporary files. Downloaded songs and the song playing are kept.")) {
+        SettingsRow(
+            title = iosText("캐시 지우기", "Clear cache"),
+            value = if (clearing) "…" else size?.let(::formatCacheSize),
+            enabled = !clearing,
+            onClick = {
+                scope.launch {
+                    clearing = true
+                    runCatching { IosCacheCleaner.clear() }
+                    size = IosCacheCleaner.sizeBytes()
+                    clearing = false
+                    IosPlayerHost.showMessage(cleared)
+                }
+            },
+        )
+        RowDivider()
+        val days by Prefs.cacheAutoClearDays.collectAsState()
+        var picking by remember { mutableStateOf(false) }
+        Box {
+            SettingsRow(title = iosText("자동으로 캐시 지우기", "Clear cache automatically"), value = every(days), onClick = { picking = true })
+            DropdownMenu(expanded = picking, onDismissRequest = { picking = false }, modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd)) {
+                Prefs.CACHE_AUTO_CLEAR_DAYS.forEach { option ->
+                    DropdownMenuItem(text = { Text(every(option)) }, onClick = { Prefs.setCacheAutoClearDays(option); picking = false })
+                }
+            }
+        }
+    }
+}
+
+private fun formatCacheSize(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "${(bytes * 10 / (1L shl 30)) / 10.0} GB"
+    bytes >= 1L shl 20 -> "${bytes / (1L shl 20)} MB"
+    bytes >= 1L shl 10 -> "${bytes / (1L shl 10)} KB"
+    else -> "$bytes B"
 }

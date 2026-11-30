@@ -23,6 +23,8 @@ struct iOSApp: App {
         IosWidgets.shared.host = WidgetHostImpl()
         IosWidgets.shared.engine = iOSApp.audioEngine
         LayaWidgetCommands.handler = { IosWidgets.shared.perform(command: $0) }
+        // Settings' Clear cache reaches the stream cache through this, which keeps the files being read.
+        IosCacheCleaner.shared.clearStreamCache = { StreamCache.shared.clearIdle() }
         // Music recognition's lock-screen / Dynamic Island status while it listens.
         // A launch never starts mid-listen, so any one still up was left by the last run.
         let liveActivity = RecognitionLiveActivityImpl()

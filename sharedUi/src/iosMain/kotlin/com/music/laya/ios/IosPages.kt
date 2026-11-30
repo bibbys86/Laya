@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -67,9 +68,12 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.jetbrains.compose.resources.getString
 import com.music.laya.sharedui.resources.no_internet_connection
+import com.music.laya.sharedui.resources.network_blocked_by_google
+import com.music.laya.sharedui.resources.request_failed_status
 import com.music.laya.sharedui.resources.something_went_wrong
 import io.ktor.client.engine.darwin.DarwinHttpRequestException
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.ResponseException
 import com.music.laya.sharedui.resources.Res
 import com.music.laya.data.settings.AppSettings
 import com.music.laya.sharedui.resources.connected
@@ -179,11 +183,28 @@ internal fun loadingPage(browseId: String, title: String, subtitle: String, thum
     DetailPage(browseId, title, subtitle, thumb, UiState.Loading, browseTypeOf(browseId, type))
 
 /** Android's MainViewModel.friendly: a dropped connection reads "No internet connection", not NSURLError's dump. */
-internal suspend fun friendly(e: Throwable): String = when {
-    generateSequence(e) { it.cause }.any { it is DarwinHttpRequestException || it is HttpRequestTimeoutException } ->
-        getString(Res.string.no_internet_connection)
-    else -> e.message ?: getString(Res.string.something_went_wrong)
+internal suspend fun friendly(e: Throwable): String {
+    val chain = generateSequence(e) { it.cause }.toList()
+    if (chain.any { it is DarwinHttpRequestException || it is HttpRequestTimeoutException }) {
+        return getString(Res.string.no_internet_connection)
+    }
+    val message = e.message.orEmpty()
+    val status = chain.firstNotNullOfOrNull { (it as? ResponseException)?.response?.status?.value }
+        ?: HTTP_STATUS.find(message)?.groupValues?.get(1)?.toIntOrNull()
+    // Google's "unusual traffic" page (#23): a shared VPN or proxy address flagged as a bot, answered with 403 or
+    // 429 and a whole HTML page, which used to be shown as is. It lifts by itself, or with another server.
+    // A 403 with a JSON body is something else (a session, a region), so only the page or the wording counts.
+    val page = "<html" in message.lowercase()
+    if (status == 429 || BLOCKED.containsMatchIn(message) || (status == 403 && page)) {
+        return getString(Res.string.network_blocked_by_google)
+    }
+    // Any other answer that is a web page, not an error message: its status, not its markup.
+    if (page) return getString(Res.string.request_failed_status, status ?: 0)
+    return message.ifBlank { getString(Res.string.something_went_wrong) }
 }
+
+private val HTTP_STATUS = Regex("""invalid: (\d{3})""")
+private val BLOCKED = Regex("automated queries|unusual traffic|/sorry/", RegexOption.IGNORE_CASE)
 
 /**
  * Fills a [loadingPage] — the same two calls MainViewModel.openDetail makes.
@@ -279,6 +300,8 @@ internal fun IosSongMenu(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    /** Null hides the row. */
+    onStartRadio: (() -> Unit)? = null,
     onOpenArtist: (String) -> Unit,
     /** Null hides the row (signed out). */
     liked: Boolean? = null,
@@ -338,17 +361,18 @@ internal fun IosSongMenu(
                     modifier = Modifier.clickable(enabled = !upgradeInProgress) { onDismiss(); it() },
                 )
             }
-            liked?.let { Action(if (it) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (it) "Remove from liked" else "Like", onToggleLike) }
+            liked?.let { Action(if (it) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (it) iosText("좋아요 취소", "Remove from liked") else iosText("좋아요", "Like"), onToggleLike) }
             disliked?.let { Action(if (it) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt, if (it) iosText("싫어요 취소", "Undo dislike") else iosText("싫어요", "Dislike"), onToggleDislike) }
             onAddToPlaylist?.let { Action(Icons.AutoMirrored.Rounded.PlaylistAdd, iosText("플레이리스트에 추가", "Add to playlist"), it) }
             IosRemovalActions(song, onCollectionChanged, onDismiss)
             DownloadRow(song)
             Action(Icons.AutoMirrored.Rounded.PlaylistPlay, iosText("다음에 재생", "Play next"), onPlayNext)
             Action(Icons.AutoMirrored.Rounded.QueueMusic, iosText("재생 대기 목록에 추가", "Add to queue"), onAddToQueue)
+            onStartRadio?.let { Action(Icons.Rounded.Radio, iosText("라디오 시작", "Start radio"), it) }
             song.albumId?.let { id -> Action(Icons.Rounded.Album, iosText("앨범 보기", "Open album")) { onOpenAlbum(id) } }
             song.artistId?.let { id -> Action(Icons.Rounded.Person, iosText("아티스트 보기", "Open artist")) { onOpenArtist(id) } }
             onSongInfo?.let { Action(Icons.Rounded.Info, iosText("곡 정보", "Song info"), it) }
-            onSleepTimer?.let { Action(Icons.Rounded.Bedtime, sleepStatus?.let { s -> "Sleep timer · $s" } ?: "Sleep timer", it) }
+            onSleepTimer?.let { Action(Icons.Rounded.Bedtime, iosText("취침 타이머", "Sleep timer").let { label -> sleepStatus?.let { s -> "$label · $s" } ?: label }, it) }
             Action(Icons.Rounded.Share, iosText("공유", "Share")) { shareText("https://music.youtube.com/watch?v=${song.videoId}") }
             onCopyLog?.let { Action(Icons.Rounded.BugReport, iosText("로그 복사", "Copy log"), it) }
             onSharePlaybackLog?.let { Action(Icons.Rounded.BugReport, iosText("곡 재생 로그 공유", "Share playback log"), it) }
