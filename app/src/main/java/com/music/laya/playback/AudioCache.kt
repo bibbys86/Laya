@@ -165,6 +165,12 @@ object AudioCache {
      */
     private const val PREFETCH_DELAY_MS = 8_000L
 
+    /** A URL-only warm-up: a few small requests, no bytes, so it need not wait as long as the byte read-ahead. */
+    private const val URL_WARM_DELAY_MS = 1_500L
+
+    /** The second track ahead's lossless lookup waits behind the next track's, so the two do not compete. */
+    private const val SECOND_AHEAD_DELAY_MS = 3_000L
+
     /** How long to leave the player alone with an entry before trying again. */
     private const val RETRY_DELAY_MS = 5_000L
 
@@ -1298,6 +1304,29 @@ object AudioCache {
                 // were already cached under the first pin, leaving a file that
                 // starts as one server's copy and continues as another's.
                 val existing = StreamChoice.of(next)
+                // YouTube's URL beside the patient lookup, not after it: that lookup can wait on a source that
+                // never answers, and a skip meanwhile raced it against a YouTube walk that had not started. The
+                // walk is the resolver's own and outlives this job, so a skip that cancels it keeps the URL.
+                if (existing == null && substitutable && target != null) {
+                    launch {
+                        delay(URL_WARM_DELAY_MS)
+                        runCatching { StreamResolver.resolve(next) }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    }
+                }
+                // The second track ahead: its lossless lookup only. Nothing is pinned and no bytes are read for
+                // it — that waits until it is next, as before — but the search (SourceResolver's shared warm-up)
+                // is then already done or running, so moving up or a double skip does not start it over.
+                videoIds.getOrNull(1)?.let { second ->
+                    val secondTarget = upcoming.firstOrNull { it.mediaId == second }?.target
+                    if (substitutable && secondTarget != null && StreamChoice.of(second) == null && !OriginalVersion.isPinned(second)) {
+                        launch {
+                            delay(SECOND_AHEAD_DELAY_MS)
+                            runCatching { SourceResolver.prefetchSubstitute(secondTarget, patient = true) }
+                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        }
+                    }
+                }
                 val warmed = if (existing != null) {
                     existing.takeIf { StreamChoice.isSubstitute(next) }
                 } else if (substitutable && target != null && !pinnedToYouTube) {
