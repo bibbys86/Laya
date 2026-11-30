@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -263,9 +264,18 @@ internal fun PlayerScrubber(
             // between the two timestamps: that gap's width changes by a digit's
             // worth every time a minute rolls over. Cross-faded with "Mixing"
             // for as long as a blend holds the bar.
+            //
+            // The badge is centred on the timestamp row but not held to its height: its type is a half
+            // point larger than the timestamps', and Android's Hangul font (Noto Sans CJK) reaches further
+            // above and below than its digits, so a row-high box cut the bottom off "고해상도 무손실".
+            // wrapContentHeight(unbounded) lets the label measure its own height and overflow evenly
+            // around the same centre, while the row still reports its own size, so nothing below moves;
+            // where the label already fits (iOS's font), the layout is unchanged. The fade layer sits
+            // inside it, on the label's own bounds, so a fade does not clip it either.
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .wrapContentHeight(align = Alignment.CenterVertically, unbounded = true)
                     .graphicsLayer { alpha = 1f - mixPulse.cover },
             ) {
                 centerLabel()
