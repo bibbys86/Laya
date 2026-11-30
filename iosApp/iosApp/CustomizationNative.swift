@@ -70,8 +70,6 @@ final class CustomizationNative: NSObject, IosCustomizationNative {
         CarScreenAwake.shared.enabled = enabled
         CarScreenAwake.shared.update()
     }
-
-    func clearStreamCache() -> Int64 { StreamCache.shared.clear() }
 }
 
 /// Car audio routes and a connected car screen cover CarPlay without a CarPlay browsing scene.

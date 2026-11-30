@@ -68,26 +68,6 @@ final class StreamCache {
         }
     }
 
-    /// Settings → Clear song cache. Every cached file nobody is reading goes, with its length record; a file a
-    /// reader holds (the track playing now) stays, and its entry with it. Returns the bytes freed.
-    /// Files are matched by name: `entries` and the directory listing can spell the same folder differently.
-    @discardableResult
-    func clear() -> Int64 {
-        lock.lock()
-        defer { lock.unlock() }
-        let inUse = Set(entries.values.filter { $0.inUse }.map { $0.path.deletingPathExtension().lastPathComponent })
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        var freed: Int64 = 0
-        for file in files where ["bin", "len"].contains(file.pathExtension) {
-            if inUse.contains(file.deletingPathExtension().lastPathComponent) { continue }
-            freed += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-            try? FileManager.default.removeItem(at: file)
-        }
-        entries = entries.filter { inUse.contains($0.value.path.deletingPathExtension().lastPathComponent) }
-        nativeLog("StreamCache: cleared \(freed) bytes, kept \(entries.count) in use")
-        return freed
-    }
-
     final class Entry: NSObject, URLSessionDataDelegate {
         fileprivate let path: URL
         private unowned let cache: StreamCache
