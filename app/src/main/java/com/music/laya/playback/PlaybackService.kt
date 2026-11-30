@@ -284,6 +284,9 @@ private const val INITIAL_STATION_TRACKS = 24
  */
 private const val ALIGNMENT_HEAD_TIMEOUT_MS = 20_000L
 
+/** A version swap this close to the start needs no alignment: the target starts from its beginning. */
+private const val ALIGN_START_GRACE_MS = 2_000L
+
 /**
  * How long the cross-correlation itself may take once both heads are on disk.
  * It is pure computation over two forty-five second windows, so a run that
@@ -2222,7 +2225,15 @@ class PlaybackService : MediaLibraryService() {
 
         val sourceSong = currentItem.toSong()
         val targetSong = targetMediaItem.toSong()
-        val smartAlignEnabled = AppSettings.smartVersionAlignment.value
+        // Alignment maps a point *inside* the playing version onto the other one. At the very start there is
+        // nothing to map: the automatic music-only switch holds the video paused at 0 while it runs, and the
+        // waveform analysis (the whole YouTube audio fetched and measured, ~6 s in a log) was silence spent on
+        // an answer of "start from the top". The target simply starts from its beginning then.
+        val atStart = activePlayer.currentPosition <= ALIGN_START_GRACE_MS
+        val smartAlignEnabled = AppSettings.smartVersionAlignment.value && !atStart
+        if (AppSettings.smartVersionAlignment.value && atStart) {
+            TrackLog.d("Laya", "version swap at the start (${activePlayer.currentPosition}ms): no alignment needed", about = currentItem.mediaId)
+        }
 
         versionSwapJob?.cancel()
         val generation = ++versionSwapGeneration
@@ -2258,12 +2269,22 @@ class PlaybackService : MediaLibraryService() {
                     (activePlayer.isPlaying || activePlayer.playbackState == Player.STATE_READY)
 
                 if (!canCrossfade) {
-                    val pos = (activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
+                    val pos = (if (atStart) 0L else activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
                     val wasPlaying = activePlayer.playWhenReady
                     activePlayer.replaceMediaItem(currentIndex, targetMediaItem)
                     activePlayer.seekTo(currentIndex, pos)
                     if (wasPlaying) activePlayer.play()
                     onSwapCommitted?.invoke()
+                    // The replace's own transition is swallowed as a swap (swappingMediaId), so the new
+                    // version is booked here, as the other two swap paths do. Without it the stats stayed
+                    // on the video's id and every format the FLAC reported was refused: no quality or
+                    // codec shown until the listener skipped away and back.
+                    onTrackBecameCurrent(
+                        targetMediaItem,
+                        previousEnded = false,
+                        reason = Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+                        alreadyAudible = true,
+                    )
                     refreshCustomLayouts()
                     swappingMediaId = null
                     return@launch
@@ -2274,7 +2295,7 @@ class PlaybackService : MediaLibraryService() {
                     if (i == currentIndex) targetMediaItem else activePlayer.getMediaItemAt(i)
                 }
                 val wasPlaying = activePlayer.playWhenReady
-                val alignedStartPos = (activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
+                val alignedStartPos = (if (atStart) 0L else activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
 
             // Reset and configure standby player
             standbyPlayer.stop()
@@ -2323,7 +2344,7 @@ class PlaybackService : MediaLibraryService() {
                 standbyPlayer.clearMediaItems()
                 standbyPlayer.volume = 1f
                 swappingMediaId = null
-                val pos = (activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
+                val pos = (if (atStart) 0L else activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L)
                 activePlayer.replaceMediaItem(currentIndex, targetMediaItem)
                 activePlayer.seekTo(currentIndex, pos)
                 if (wasPlaying) activePlayer.play()
@@ -2340,7 +2361,7 @@ class PlaybackService : MediaLibraryService() {
 
             // Sync playback position with exact live position right before starting playback on standby
             val livePos = activePlayer.currentPosition
-            val targetLivePos = (livePos + alignmentOffsetMs).coerceAtLeast(0L)
+            val targetLivePos = (if (atStart) 0L else livePos + alignmentOffsetMs).coerceAtLeast(0L)
             standbyPlayer.seekTo(currentIndex, targetLivePos)
 
             val willPlay = wasPlaying && activePlayer.playWhenReady
@@ -2364,7 +2385,7 @@ class PlaybackService : MediaLibraryService() {
                     // resume time, which is the one part that cannot go.
                     standbyPlayer.seekTo(
                         currentIndex,
-                        (activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L),
+                        (if (atStart) 0L else activePlayer.currentPosition + alignmentOffsetMs).coerceAtLeast(0L),
                     )
                     val resyncTimeout = SystemClock.elapsedRealtime() + 300L
                     while (isActive && standbyPlayer.playbackState != Player.STATE_READY && SystemClock.elapsedRealtime() < resyncTimeout) {
