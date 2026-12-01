@@ -142,7 +142,8 @@ internal fun DesktopMiniPlayerWindow() {
         onCloseRequest = DesktopMiniWindow::close,
         state = state,
         title = "Laya",
-        icon = painterResource(Res.drawable.logo),
+        // See Main.kt: on macOS a window icon becomes the minimised-window image.
+        icon = if (DesktopPlatform.isMac) null else painterResource(Res.drawable.logo),
         undecorated = true,
         transparent = true,
         alwaysOnTop = true,

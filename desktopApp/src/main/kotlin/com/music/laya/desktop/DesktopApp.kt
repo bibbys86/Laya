@@ -1903,6 +1903,11 @@ fun LayaDesktopApp() {
             ?.takeIf { repeatMode != DesktopRepeatMode.ONE }
             ?.let { liveQueue.followingFor(it.videoId, repeatAll = repeatMode == DesktopRepeatMode.ALL) }
         playbackEngine.prepareNext(next)
+        // And the one after it, searched ahead too (two ahead, as on the phones).
+        playbackEngine.warmSecondAhead(
+            next?.let { liveQueue.followingFor(it.videoId, repeatAll = repeatMode == DesktopRepeatMode.ALL) }
+                ?.takeIf { it.videoId != selectedSong?.videoId && it.videoId != next?.videoId },
+        )
     }
     // Topped up on every track change, the way Android does it, rather than only once the queue has
     // run dry.

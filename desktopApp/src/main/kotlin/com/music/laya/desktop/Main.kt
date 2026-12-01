@@ -112,7 +112,10 @@ private fun desktopMain() = application {
         onCloseRequest = { if (DesktopWindowVisibility.onCloseRequest()) exitApplication() },
         visible = visible,
         title = "Laya",
-        icon = painterResource(Res.drawable.logo),
+        // Not on macOS: the JDK turns a window icon into the NSWindow's miniwindowImage, so a
+        // minimised Laya showed the bare logo, full size, instead of the window's thumbnail with
+        // the app badge in its corner. The Dock and app switcher take the bundle's .icns anyway.
+        icon = if (DesktopPlatform.isMac) null else painterResource(Res.drawable.logo),
         state = state,
         // No system title bar on Windows, where the application draws its own instead — see
         // [DesktopWindowChrome].

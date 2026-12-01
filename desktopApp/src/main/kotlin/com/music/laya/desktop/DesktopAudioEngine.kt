@@ -596,6 +596,22 @@ class DesktopPlaybackEngine(
     }
 
     /** Resolves and prepares the next queue item without starting it. */
+    private var secondAheadJob: Job? = null
+
+    /**
+     * The song after the next one: its catalogue searches (and YouTube URL) started a little after
+     * the next song's, as the phones read two ahead. Nothing is opened or read for it; when it moves
+     * up to next, [prepareNext] finds those searches done or running (see [DesktopSourceRegistry]).
+     */
+    fun warmSecondAhead(song: Song?) {
+        secondAheadJob?.cancel()
+        if (song == null || song.isVideo) return
+        secondAheadJob = scope.launch {
+            delay(SECOND_AHEAD_DELAY_MS)
+            if (DesktopDownloadManager.savedFile(song) == null) DesktopMusicSources.warmMatches(song, audioQuality)
+        }
+    }
+
     fun prepareNext(song: Song?) {
         // Past the midpoint of a blend the player already shows the incoming song, and the app
         // answers that by asking for the track *after* it — which would clear the upcoming track
@@ -2066,6 +2082,8 @@ class DesktopPlaybackEngine(
     }
 
     companion object {
+        /** The second song ahead waits this long, so its searches do not compete with the next song's. */
+        private const val SECOND_AHEAD_DELAY_MS = 3_000L
         /** How many times a lossy substitute is asked to be beaten before the question is closed. */
         private const val LOSSLESS_FOLLOW_UPS = 2
 

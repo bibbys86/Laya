@@ -10,7 +10,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -441,11 +443,16 @@ internal object DesktopSourceRegistry {
     }
 
     /**
-     * The upcoming song's catalogue searches, started early by [warmMatches]: its id, and each
-     * source's search by config id. One song at a time.
+     * Catalogue searches started early by [warmMatches], by song id and then by source config id.
+     *
+     * The last [WARM_KEPT] songs are kept, not only the latest. This used to hold one song, and the
+     * skip that made the upcoming song current also asked for the song after it, which cancelled
+     * the search the new current song was still waiting on, so its lookup started over (the wait a
+     * skip felt like). Keeping a few covers the song playing, the next one and the one after.
      */
-    @Volatile
-    private var warmed: Pair<String, Map<String, Deferred<List<Song>>>>? = null
+    private val warmed = LinkedHashMap<String, Map<String, Deferred<List<Song>>>>()
+    private val warmedLock = Any()
+    private const val WARM_KEPT = 3
 
     /**
      * Starts every source's search for [song] now, while the track before it plays.
@@ -459,19 +466,40 @@ internal object DesktopSourceRegistry {
         if (song.isVideo || song.title.isBlank()) return
         val sources = playbackAdapters(quality).filter { it.config.kind != DesktopSourceKind.YOUTUBE }
         if (sources.any { it.owns(song) }) return // played as itself, never matched
-        warmed?.second?.values?.forEach { it.cancel() }
-        warmed = song.videoId to sources.associate { source ->
-            source.config.id to scope.async { runCatching { source.matches(song) }.getOrDefault(emptyList()) }
+        synchronized(warmedLock) {
+            // Already searching (or searched) for this song: asking again would only start over.
+            warmed[song.videoId]?.takeIf { searches -> searches.values.none { it.isCancelled } }?.let { return }
+            warmed.remove(song.videoId)?.values?.forEach { it.cancel() }
+            warmed[song.videoId] = sources.associate { source ->
+                source.config.id to scope.async { runCatching { source.matches(song) }.getOrDefault(emptyList()) }
+            }
+            while (warmed.size > WARM_KEPT) {
+                val oldest = warmed.keys.first()
+                warmed.remove(oldest)?.values?.forEach { it.cancel() }
+            }
         }
         DesktopTrackLog.log("searching ahead for '${song.title}' on ${sources.joinToString { it.descriptor.name }}")
+        // YouTube's URL alongside, not after: if the addon is slow when this song comes up, the race
+        // against YouTube then starts sound at once (StreamResolver keeps the URL), and the FLAC swaps in.
+        playbackAdapters(quality).firstOrNull { it.config.kind == DesktopSourceKind.YOUTUBE }?.let { youtube ->
+            scope.launch { runCatching { youtube.resolve(song, quality) } }
+        }
     }
 
     /** [source]'s matches for [song]: the early search from [warmMatches] when there is one. */
-    private suspend fun matchesFor(source: SourceAdapter, song: Song): List<Song> =
-        warmed?.takeIf { it.first == song.videoId }?.second?.get(source.config.id)
+    private suspend fun matchesFor(source: SourceAdapter, song: Song): List<Song> {
+        val early = synchronized(warmedLock) { warmed[song.videoId]?.get(source.config.id) }
             ?.takeUnless { it.isCancelled }
-            ?.await()
-            ?: source.matches(song)
+            ?: return source.matches(song)
+        // Evicted while waited on (three newer songs warmed meanwhile): search again rather than
+        // let the early search's cancellation end this lookup.
+        return try {
+            early.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            currentCoroutineContext().ensureActive()
+            source.matches(song)
+        }
+    }
 
     /** The first usable stream from any of [sources], each asked in parallel. */
     private suspend fun firstSubstitute(
@@ -521,7 +549,7 @@ internal object DesktopSourceRegistry {
         // This is an explicit second look. Empty catalogue answers and failed/expired stream URLs
         // from the first pass must not make the retry a cache hit.
         DesktopAddonSource.clearCompletedTrackCalls()
-        if (warmed?.first == song.videoId) warmed = null
+        synchronized(warmedLock) { warmed.remove(song.videoId) }
         val playingRank = configs().firstOrNull { it.id == playing?.sourceId }?.kind?.rank
             ?: DesktopSourceKind.YOUTUBE.rank
         val better = playbackAdapters(quality).filter {
