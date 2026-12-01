@@ -5662,8 +5662,10 @@ private fun DesktopFrame(
     val appBackground by DesktopWindowBackdrop.appBackground.collectAsState()
     val glass = material != DesktopBackdrop.OFF
     val materialBehindApp = glass && appBackground
-    val maximized by DesktopWindowMode.maximized.collectAsState()
-    val roundCorners = DesktopPlatform.isMac && !maximized
+    // Rounded like every Mac window, maximized included; square only when covering the display.
+    val windowFullScreen by DesktopWindowMode.fullScreen.collectAsState()
+    val windowPlacement by DesktopWindowMode.placement.collectAsState()
+    val roundCorners = DesktopPlatform.isMac && !windowFullScreen && windowPlacement != androidx.compose.ui.window.WindowPlacement.Fullscreen
     CompositionLocalProvider(LocalDesktopHaze provides haze) {
         Box(
             modifier

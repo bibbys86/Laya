@@ -102,10 +102,11 @@ private fun desktopMain() = application {
     LaunchedEffect(state) {
         snapshotFlow { state.placement }.collect(DesktopWindowMode::adopt)
     }
-    val maximized by DesktopWindowMode.maximized.collectAsState()
-    LaunchedEffect(maximized) {
+    val fullScreen by DesktopWindowMode.fullScreen.collectAsState()
+    val squareCorners = fullScreen || placement == androidx.compose.ui.window.WindowPlacement.Fullscreen
+    LaunchedEffect(squareCorners) {
         if (DesktopPlatform.isMac) {
-            DesktopMacFrame.updateCornerRadius(maximized)
+            DesktopMacFrame.updateCornerRadius(square = squareCorners)
         }
     }
     Window(

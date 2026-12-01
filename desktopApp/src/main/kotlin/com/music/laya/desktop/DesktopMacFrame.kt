@@ -336,7 +336,7 @@ internal object DesktopMacFrame {
     }
 
     /** Adjusts the vibrancy view corner radius to match the Compose window placement. */
-    fun updateCornerRadius(maximized: Boolean) {
+    fun updateCornerRadius(square: Boolean) {
         if (!DesktopPlatform.isMac) return
         val o = objc ?: return
         val send = msgSend ?: return
@@ -344,7 +344,7 @@ internal object DesktopMacFrame {
         val selLayer = o.sel_registerName("layer")
         val layer = send.invokePointer(arrayOf(view, selLayer)) ?: return
         val selSetCornerRadius = o.sel_registerName("setCornerRadius:")
-        send.invoke(arrayOf(layer, selSetCornerRadius, if (maximized) 0.0 else 10.0))
+        send.invoke(arrayOf(layer, selSetCornerRadius, if (square) 0.0 else 10.0))
     }
 
     /**
@@ -521,7 +521,7 @@ internal object DesktopMacFrame {
         if (layer != null && layer != Pointer.NULL) {
             val selSetCornerRadius = o.sel_registerName("setCornerRadius:")
             val selSetMasksToBounds = o.sel_registerName("setMasksToBounds:")
-            val radius = if (DesktopWindowMode.maximized.value) 0.0 else 10.0
+            val radius = if (DesktopWindowMode.macSquareCorners()) 0.0 else 10.0
             send.invoke(arrayOf(layer, selSetCornerRadius, radius))
             send.invoke(arrayOf(layer, selSetMasksToBounds, true))
         }

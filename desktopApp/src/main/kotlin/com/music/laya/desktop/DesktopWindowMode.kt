@@ -29,6 +29,13 @@ internal object DesktopWindowMode {
     private val fillsScreen: WindowPlacement =
         if (DesktopPlatform.drawsOwnWindowFrame) WindowPlacement.Maximized else WindowPlacement.Fullscreen
 
+    /**
+     * Whether a Mac window should drop its rounded corners: only when it covers the whole display
+     * (full screen, ours or AppKit's). A maximized (zoomed / filled) Mac window keeps them, as every
+     * other macOS window does; squaring it there looked like a bug.
+     */
+    fun macSquareCorners(): Boolean = _fullScreen.value || _placement.value == WindowPlacement.Fullscreen
+
     /** Where the window sat before a Mac full screen, to go back to. */
     private var restoreBounds: java.awt.Rectangle? = null
 
