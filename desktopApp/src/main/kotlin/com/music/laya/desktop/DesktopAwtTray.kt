@@ -24,6 +24,7 @@ internal object DesktopAwtTray {
         synchronized(lock) {
             image = rendered
             icon?.image = rendered
+            if (icon != null) DesktopMacTrayButton.unborder()
         }
     }
 
@@ -43,7 +44,11 @@ internal object DesktopAwtTray {
                     addActionListener { EventQueue.invokeLater(onActivate) }
                 }
                 runCatching { tray.add(created) }
-                    .onSuccess { icon = created }
+                    .onSuccess {
+                        icon = created
+                        // So the icon greys out on an inactive display like its neighbours.
+                        DesktopMacTrayButton.unborder()
+                    }
                     .onFailure { DesktopTrackLog.log("tray unavailable: ${it.message}") }
             }
         }
