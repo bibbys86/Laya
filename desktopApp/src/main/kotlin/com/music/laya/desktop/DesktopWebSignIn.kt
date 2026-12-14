@@ -106,8 +106,8 @@ internal object DesktopWebSignIn {
             // Which way this window's traffic goes, so a page in the wrong country is explained.
             val route = Label(
                 when (DesktopWireGuard.state) {
-                    is DesktopWireGuard.State.Running -> "WireGuard"
-                    is DesktopWireGuard.State.Blocked -> "WireGuard ✕"
+                    is DesktopWireGuard.State.Running -> if (DesktopWireGuard.listsOnlyAtLaunch) "Direct (WireGuard: lists)" else "WireGuard"
+                    is DesktopWireGuard.State.Blocked -> if (DesktopWireGuard.listsOnlyAtLaunch) "Direct (WireGuard: lists ✕)" else "WireGuard ✕"
                     DesktopWireGuard.State.Off -> "Direct"
                 },
             ).apply { style = "-fx-text-fill: #888888;" }

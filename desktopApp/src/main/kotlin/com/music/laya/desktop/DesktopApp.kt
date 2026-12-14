@@ -9426,6 +9426,7 @@ private fun DesktopWireGuardSettings() {
     var endpoint by remember { mutableStateOf<String?>(null) }
     var country by remember { mutableStateOf<String?>(null) }
     var enabled by remember { mutableStateOf(DesktopWireGuard.enabled) }
+    var listsOnly by remember { mutableStateOf(DesktopWireGuard.listsOnly) }
     var message by remember { mutableStateOf<Pair<String, Color>?>(null) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<String, Color>?>(null) }
@@ -9451,8 +9452,11 @@ private fun DesktopWireGuardSettings() {
     val ok = Color(0xFF5BD68A)
     val bad = Color(0xFFFF6B6B)
     val launchState = DesktopWireGuard.state
-    val pendingRestart = enabled != DesktopWireGuard.activeAtLaunch
+    val pendingRestart = enabled != DesktopWireGuard.activeAtLaunch ||
+        (enabled && listsOnly != DesktopWireGuard.listsOnlyAtLaunch)
     val stateLine: Pair<String, Color> = when {
+        launchState is DesktopWireGuard.State.Running && DesktopWireGuard.listsOnlyAtLaunch ->
+            wgText("실행 중 · 홈·검색·보관함 목록만 WireGuard로, 음악은 직접 받습니다", "Running · only lists go through WireGuard; music goes direct") to ok
         launchState is DesktopWireGuard.State.Running ->
             wgText("실행 중 · 이 앱의 모든 통신이 WireGuard로 나갑니다", "Running · all of Laya's traffic goes through WireGuard") to ok
         launchState is DesktopWireGuard.State.Blocked ->
@@ -9487,6 +9491,30 @@ private fun DesktopWireGuardSettings() {
                 enabled = want
                 message = null
             }
+        }
+        if (hasProfile) {
+            // The Android/iOS 프록시 목록만/전체 choice, for the app-local tunnel.
+            SettingsChoiceRow(
+                wgText("WireGuard 적용 범위", "WireGuard scope"),
+                listOf(wgText("목록만", "Lists"), wgText("전체", "Everything")),
+                if (listsOnly) 0 else 1,
+            ) { index ->
+                val want = index == 0
+                DesktopWireGuard.listsOnly = want
+                listsOnly = want
+            }
+            Text(
+                if (listsOnly) {
+                    wgText("홈·검색·보관함 목록만 WireGuard로 받고, 음악 재생·로그인은 직접 연결합니다. 다시 시작하면 적용됩니다.",
+                        "Only home, search and library lists go through WireGuard; playback and sign-in go direct. Applies after restarting Laya.")
+                } else {
+                    wgText("음악을 포함한 모든 통신이 WireGuard를 거칩니다. 다시 시작하면 적용됩니다.",
+                        "Everything, music included, goes through WireGuard. Applies after restarting Laya.")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = DesktopSecondary,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
         SettingsRow(
             androidx.compose.material.icons.Icons.Rounded.Add,
