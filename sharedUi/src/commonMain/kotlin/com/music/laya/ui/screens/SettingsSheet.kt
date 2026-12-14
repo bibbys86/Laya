@@ -2058,6 +2058,9 @@ fun SettingsScreen(
                     onClick = { AppSettings.setShowNerdStats(!nerdStats) },
                 )
             }
+            host.updateNoticeRow?.let { updateNoticeRow ->
+                row("업데이트 알림", "Update notices", "update", "업데이트", "new version", "새 버전", "github") { updateNoticeRow() }
+            }
         }
 
         SearchableSettingsGroup(search, SettingsCategory.PLAYER) {

@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -1611,6 +1612,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A leftover APK only means "Install Now" for the session that
             // downloaded it — see AppUpdateChecker.clearCache.
             AppUpdateChecker.clearCache(getApplication())
+            // Settings → Update notices off: GitHub is not asked (no popup, no top-bar icon). Switched on
+            // later, the check runs then.
+            AppSettings.updateNotices.first { it }
             AppUpdateChecker.check()
         }
         // A phone that has just been updated carries a newer watch build; pass it on.

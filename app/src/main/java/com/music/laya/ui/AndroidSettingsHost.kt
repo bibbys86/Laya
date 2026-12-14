@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Upgrade
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -182,6 +183,7 @@ object AndroidSettingsHost : SettingsHost {
     override val hasBackgroundService get() = true
 
     override val appIconRow: (@Composable () -> Unit) = { AppIconPicker() }
+    override val updateNoticeRow: (@Composable () -> Unit) = { UpdateNoticeRow() }
     override val lockScreenRow: (@Composable () -> Unit) = { LockScreenPlayerRow() }
 
     @Composable
@@ -347,6 +349,31 @@ private fun Context.countOfMonths(months: Int): String = if (months == 0) {
     getString(R.string.no_listening_history)
 } else {
     resources.getQuantityString(R.plurals.listening_month_count, months, months)
+}
+
+/** The new-version notice on or off; off skips the GitHub release check at launch (see MainViewModel). */
+@Composable
+private fun UpdateNoticeRow() {
+    val enabled by AppSettings.updateNotices.collectAsState()
+    SettingsRow(
+        icon = Icons.Rounded.Upgrade,
+        title = androidText("업데이트 알림", "Update notices"),
+        subtitle = androidText(
+            "새 버전이 나오면 앱을 켤 때 알려 줍니다. 끄면 GitHub 릴리스를 확인하지 않습니다.",
+            "Tells you at launch when a new version is out. Off, Laya does not check GitHub releases.",
+        ),
+        trailing = {
+            Switch(
+                checked = enabled,
+                onCheckedChange = AppSettings::setUpdateNotices,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        },
+        onClick = { AppSettings.setUpdateNotices(!enabled) },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

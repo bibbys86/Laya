@@ -871,7 +871,9 @@ private fun LayaApp(
      * a beat before the popup does — they're one piece of news, and staggering
      * them made the top bar look like it had caught something the app hadn't.
      */
-    val updateNotice = updateAvailable
+    // Switched off in Settings after this launch's check already found one: the icon goes too.
+    val updateNoticesOn by AppSettings.updateNotices.collectAsStateWithLifecycle()
+    val updateNotice = updateAvailable.takeIf { updateNoticesOn }
 
     LaunchedEffect(updateNotice) {
         if (updateNotice != null && !updateDialogShown) {

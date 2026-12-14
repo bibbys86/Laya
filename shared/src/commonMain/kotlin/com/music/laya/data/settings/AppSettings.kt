@@ -387,6 +387,12 @@ object AppSettings {
     val showNerdStats = MutableStateFlow(false)
 
     /**
+     * Android's new-version notice: the launch-time GitHub release check, its popup and the Home
+     * top-bar icon. Off asks GitHub nothing. Fork (bibbys-ios): a self-built APK is not the release.
+     */
+    val updateNotices = MutableStateFlow(true)
+
+    /**
      * The "Best Part" button on the player's artwork, which skips to the part of
      * the song listeners replay most. Off until turned on.
      */
@@ -1004,6 +1010,7 @@ object AppSettings {
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, false)
+        updateNotices.value = prefs.getBoolean(KEY_UPDATE_NOTICES, true)
         showBestPart.value = prefs.getBoolean(KEY_BEST_PART, false)
         lockScreenPlayer.value = prefs.getBoolean(KEY_LOCK_SCREEN_PLAYER, false)
         lockScreenLyricsInteractive.value = prefs.getBoolean(KEY_LOCK_SCREEN_LYRICS_INTERACTIVE, false)
@@ -1392,6 +1399,11 @@ object AppSettings {
     fun setShowNerdStats(value: Boolean) {
         showNerdStats.value = value
         prefs.edit().putBoolean(KEY_NERD_STATS, value).apply()
+    }
+
+    fun setUpdateNotices(value: Boolean) {
+        updateNotices.value = value
+        prefs.edit().putBoolean(KEY_UPDATE_NOTICES, value).apply()
     }
 
     fun setShowBestPart(value: Boolean) {
@@ -2325,6 +2337,7 @@ object AppSettings {
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
     private const val KEY_REPEAT_MODE = "repeat_mode"
     private const val KEY_NERD_STATS = "show_nerd_stats"
+    private const val KEY_UPDATE_NOTICES = "update_notices"
     private const val KEY_BEST_PART = "show_best_part"
     private const val KEY_LOCK_SCREEN_PLAYER = "lock_screen_player"
     private const val KEY_LOCK_SCREEN_LYRICS_INTERACTIVE = "lock_screen_lyrics_interactive"
