@@ -67,7 +67,9 @@ internal object RegularYouTube {
     private fun deviceLocale(): java.util.Locale {
         val selected = java.util.Locale.getDefault()
         val region = selected.country.ifBlank {
-            android.content.res.Resources.getSystem().configuration.locales[0]?.country.orEmpty()
+            // runCatching: JVM unit tests (a C-locale CI runner has no country) get android.jar stubs here, and
+            // a throw in this object's initializer failed every test touching the queue (QueueCoordinatorTest).
+            runCatching { android.content.res.Resources.getSystem().configuration.locales[0]?.country }.getOrNull().orEmpty()
         }.ifBlank { "US" }
         return java.util.Locale(selected.language.ifBlank { "en" }, region)
     }
