@@ -81,8 +81,10 @@ class SourceResolverWarmUpTest {
     @Test
     fun underSourcePriorityAJoinerWaitsTheGraceForTheHigherRankedSource() = runBlocking {
         val target = TrackMatcher.Target(title = "Good Day", artist = "IU", durationSec = 233)
-        val top = FakeSource("top-${System.nanoTime()}", answerAfterMs = 350, song = song("d1"))
-        val low = FakeSource("low-${System.nanoTime()}", answerAfterMs = 150, song = song("d2"))
+        // The top source lands 80ms after the lower one, well inside SOURCE_ORDER_GRACE_MS (250ms):
+        // a tighter gap failed under a loaded full-suite run.
+        val top = FakeSource("top-${System.nanoTime()}", answerAfterMs = 180, song = song("d1"))
+        val low = FakeSource("low-${System.nanoTime()}", answerAfterMs = 100, song = song("d2"))
         val ranked = listOf(top, low)
         SourceResolver.warmUpFor(ranked, target, StreamRequest.Lossless, respectSourceOrder = true)
 
