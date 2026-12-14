@@ -74,6 +74,7 @@ fun SourcesPage(
     modifier: Modifier = Modifier,
     /** Opens the platform's verification page for a built-in Tidal/Qobuz source, row id alongside. */
     onVerify: (LosslessProvider, String) -> Unit = { _, _ -> },
+    onReorder: (List<String>) -> Unit = SourceRegistry::reorderAddons,
 ) {
     val tidalVerified by LosslessProvider.Tidal.session.verified.collectAsStateWithLifecycle()
     val qobuzVerified by LosslessProvider.Qobuz.session.verified.collectAsStateWithLifecycle()
@@ -111,7 +112,7 @@ fun SourcesPage(
     val orderable = configs.filter { it.kind.isOrderable }
     val fixed = configs.filterNot { it.kind.isOrderable }.sortedBy { it.kind.rank }
     val byId = configs.associateBy { it.id }
-    val reorder = rememberReorderState(orderable.map { it.id }) { SourceRegistry.reorderAddons(it) }
+    val reorder = rememberReorderState(orderable.map { it.id }, onReorder)
     val draggable = orderable.size > 1
 
     Column(

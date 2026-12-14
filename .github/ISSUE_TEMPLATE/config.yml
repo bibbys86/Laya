@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 사용 안내 (README)
+    url: https://github.com/04pril/Laya#readme
+    about: 설치, 로그인, 프록시 관련 안내는 먼저 README를 확인해 주세요.

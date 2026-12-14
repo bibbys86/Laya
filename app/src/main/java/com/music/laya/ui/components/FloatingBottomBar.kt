@@ -97,6 +97,7 @@ fun FloatingBottomBar(
     onTabSelected: (Int) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
+    showLabels: Boolean = true,
 ) {
     val pillShape = RoundedCornerShape(percent = 50)
     val container = MaterialTheme.colorScheme.surface
@@ -112,6 +113,8 @@ fun FloatingBottomBar(
     val haptics = rememberHaptics()
     val density = LocalDensity.current
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentOnTabSelected by rememberUpdatedState(onTabSelected)
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     val gapPx = with(density) { 6.dp.toPx() }
@@ -174,13 +177,13 @@ fun FloatingBottomBar(
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, pillShape)
             .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
     ) {
-        if (tabWidthPx > 0f) {
+        if (tabWidthPx > 0f && selectedIndex >= 0) {
             Box(
                 modifier = Modifier
                     .width(with(density) { tabWidthPx.toDp() })
                     .height(with(density) { rowSize.height.toDp() })
                     .graphicsLayer {
-                        translationX = animatedPillOffset
+                        translationX = if (isRtl) -animatedPillOffset else animatedPillOffset
                         // Around its own centre, so the indicator draws out
                         // both ways rather than growing a tail off one edge —
                         // a leading edge that ran ahead of the glyph it is
@@ -198,13 +201,14 @@ fun FloatingBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .onSizeChanged { rowSize = it }
-                .pointerInput(Unit) {
+                .pointerInput(tabs, tabStepPx, isRtl) {
+                    if (tabStepPx <= 0f) return@pointerInput
                     var totalDrag = 0f
-                    var dragStartIndex = selectedIndex
+                    var dragStartIndex = currentSelectedIndex.coerceAtLeast(0)
                     detectHorizontalDragGestures(
                         onDragStart = {
                             totalDrag = 0f
-                            dragStartIndex = selectedIndex
+                            dragStartIndex = currentSelectedIndex.coerceAtLeast(0)
                         },
                         onDragCancel = { dragOffset = 0f },
                         onDragEnd = {
@@ -212,17 +216,17 @@ fun FloatingBottomBar(
                                 val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
                                     .coerceIn(0f, tabs.lastIndex.toFloat())
                                 val newIndex = absoluteIndexFloat.roundToInt()
-                                if (newIndex != selectedIndex) {
-                                    onTabSelected(newIndex)
+                                if (newIndex != currentSelectedIndex) {
+                                    currentOnTabSelected(newIndex)
                                 }
                             }
                             dragOffset = 0f
                         },
                         onHorizontalDrag = { _, delta ->
-                            totalDrag += delta
+                            totalDrag += if (isRtl) -delta else delta
                             val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
                                 .coerceIn(0f, tabs.lastIndex.toFloat())
-                            dragOffset = absoluteIndexFloat * tabStepPx - selectedIndex * tabStepPx
+                            dragOffset = absoluteIndexFloat * tabStepPx - dragStartIndex * tabStepPx
 
                             val approxTab = absoluteIndexFloat.roundToInt()
                             if (approxTab != lastHapticTab) {
@@ -245,6 +249,7 @@ fun FloatingBottomBar(
             tabs.forEachIndexed { index, tab ->
                 BottomBarItem(
                     tab = tab,
+                    showLabel = showLabels,
                     selected = index == selectedIndex,
                     glassSpec = glassSpec,
                     selectedTint = adaptiveTint,
@@ -260,6 +265,7 @@ fun FloatingBottomBar(
 @Composable
 private fun BottomBarItem(
     tab: BottomTab,
+    showLabel: Boolean,
     selected: Boolean,
     glassSpec: AnimationSpec<Float>,
     onClick: () -> Unit,
@@ -297,7 +303,7 @@ private fun BottomBarItem(
                 if (!selected) haptics.play(Haptic.Select)
                 onClick()
             }
-            .padding(vertical = TAB_VERTICAL_PADDING),
+            .padding(vertical = if (showLabel) TAB_VERTICAL_PADDING else 12.dp),
     ) {
         Icon(
             imageVector = tab.icon,
@@ -310,13 +316,15 @@ private fun BottomBarItem(
                     scaleY = scale
                 },
         )
-        Spacer(Modifier.height(TAB_ICON_LABEL_GAP))
-        Text(
-            text = tab.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (showLabel) {
+            Spacer(Modifier.height(TAB_ICON_LABEL_GAP))
+            Text(
+                text = tab.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

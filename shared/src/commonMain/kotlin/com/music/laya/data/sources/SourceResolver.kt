@@ -23,6 +23,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Turns a queued track into an openable stream, using whichever source can
@@ -144,9 +145,11 @@ object SourceResolver {
         target: TrackMatcher.Target,
         pickedMix: String? = null,
         late: CompletableDeferred<SourceStream?>? = null,
+        allowYouTubeFallback: Boolean = true,
+        respectSourceOrder: Boolean = false,
     ): SourceStream? {
         val request = requestForNow()
-        val active = SourceRegistry.activeForPlayback()
+        val active = SourceRegistry.activeForPlayback().filter { allowYouTubeFallback || it.kind != SourceKind.YOUTUBE }
         // A pin identifies where the row originally came from; it does not
         // override the source switch. Looking the instance up directly used to
         // reopen disabled JioSaavn/addon tracks already sitting in the queue.
@@ -211,7 +214,7 @@ object SourceResolver {
         // The other catalogues first, YouTube only if none has it: raced together, YouTube's quicker Opus could win
         // over another source's FLAC of the same track.
         val (catalogues, youtube) = fallbacks.partition { it.kind != SourceKind.YOUTUBE }
-        val (fallbackSource, stream) = bestAcross(catalogues, target, request, late = late)
+        val (fallbackSource, stream) = bestAcross(catalogues, target, request, late = late, respectSourceOrder = respectSourceOrder)
             ?: bestAcross(youtube, target, request).also { late?.complete(null) }
             ?: return null
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
@@ -269,6 +272,7 @@ object SourceResolver {
     suspend fun substituteForYouTube(
         target: TrackMatcher.Target,
         late: CompletableDeferred<SourceStream?>? = null,
+        respectSourceOrder: Boolean = false,
     ): SourceStream? {
         // Video rows always use YouTube's own stream unless the listener
         // explicitly converts the current item in the player. A module match
@@ -284,7 +288,7 @@ object SourceResolver {
         // that search is joined, not repeated. Its first answer that meets the request is taken, as a fresh
         // search would; otherwise its final best. Nothing is handed to [late] from here — the warm-up already
         // asked every source and waited for all of them.
-        joinableWarmUp(ranked, target, request)?.let { warm ->
+        joinableWarmUp(ranked, target, request, respectSourceOrder)?.let { warm ->
             val joined = awaitWarmUp(warm)
             if (joined == null || joined.first.configId !in skipped) {
                 late?.complete(null)
@@ -299,7 +303,7 @@ object SourceResolver {
                 return stream
             }
         }
-        val (source, stream) = bestAcross(ranked.filter { it.configId !in skipped }, target, request, late = late)
+        val (source, stream) = bestAcross(ranked.filter { it.configId !in skipped }, target, request, late = late, respectSourceOrder = respectSourceOrder)
             ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -320,14 +324,90 @@ object SourceResolver {
      * A row picked from the Addons search is tied to its source, and its failure went straight to YouTube even with
      * the track on Tidal; a Qobuz file that would not download, a track YouTube itself cannot play, left silence.
      */
-    suspend fun otherSourceFor(target: TrackMatcher.Target, failed: Set<String>): Pair<MusicSource, SourceStream>? {
+    suspend fun otherSourceFor(
+        target: TrackMatcher.Target,
+        failed: Set<String>,
+        losslessSourcesOnly: Boolean = false,
+        respectSourceOrder: Boolean = false,
+    ): Pair<MusicSource, SourceStream>? {
         if (target.title.isBlank() || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
         val candidates = (if (youtube != null) rankedAbove(youtube.configId, active) else active)
             .filter { it.configId !in failed && it.configId !in PlaybackFailures.ruledOut(target) && it.kind != SourceKind.YOUTUBE }
+            .filter { !losslessSourcesOnly || it.kind.canServeLossless }
         if (candidates.isEmpty()) return null
-        return bestAcross(candidates, target, requestForNow())
+        return bestAcross(candidates, target, requestForNow(), respectSourceOrder = respectSourceOrder)
+    }
+
+    /**
+     * The sources Direct Source Stream plays from: enabled, inside the
+     * connection's ceiling, and ranked above YouTube — in rank order. Ranked
+     * above, not merely enabled, because that is what keys a YouTube id's cache
+     * entry apart from YouTube's own Opus (`#alt`).
+     */
+    fun directSources(): List<MusicSource> {
+        val active = SourceRegistry.activeForPlayback()
+        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return emptyList()
+        return rankedAbove(youtube.configId, active)
+    }
+
+    /**
+     * The higher-ranked copy of a YouTube-queued track, for Direct Source
+     * Stream — or null when none of [directSources] has it.
+     *
+     * [substituteForYouTube] without the race, held to the upgrade path's bar
+     * up front: this answer plays from the first note with no audition behind
+     * it, so the runtime has to agree (when one is known) and an artist has to
+     * be shared, or a same-titled different song would play.
+     *
+     * @param rejects refuses an answer that can't be the recording (a preview
+     *   under a full-length row); the other sources' answers are still weighed.
+     */
+    suspend fun directStream(
+        target: TrackMatcher.Target,
+        rejects: suspend (SourceStream) -> Boolean = { false },
+    ): DirectAnswer {
+        if (target.title.isBlank() || target.isVideo) return DirectAnswer(null, errored = false)
+        val sources = directSources()
+        if (sources.isEmpty()) return DirectAnswer(null, errored = false)
+        val failures = SourceFailures()
+        val request = requestForNow()
+        var everyoneAnswered = false
+        // In the listener's rank order, not the order they answer in: a quick JioSaavn 320 must
+        // not end the search while a Tidal or Qobuz ranked above it is still looking — taking the
+        // first answer did exactly that, and the lossless copy was cancelled mid-search. Each is
+        // waited on in turn for up to [DIRECT_BUDGET_MS]; past that the best-ranked answer already
+        // in hand plays rather than YouTube.
+        val found = coroutineScope {
+            val running = sources.map { source ->
+                async(failures) {
+                    matchAndStream(
+                        source,
+                        target,
+                        request,
+                        strictLength = target.durationSec != null,
+                        requireSharedArtist = target.artist.isNotBlank(),
+                    )?.takeUnless { rejects(it) }?.let { source to it }
+                }
+            }
+            try {
+                withTimeoutOrNull(DIRECT_BUDGET_MS) {
+                    running.firstNotNullOfOrNull { it.await() }.also { everyoneAnswered = it == null }
+                } ?: running.firstNotNullOfOrNull { if (it.isCompleted && !it.isCancelled) it.await() else null }
+            } finally {
+                running.forEach { it.cancel() }
+            }
+        }
+        // A source still searching when the budget ran out may have it: not a clean miss.
+        val errored = failures.any || (found == null && !everyoneAnswered)
+        val (source, stream) = found ?: return DirectAnswer(null, errored = errored)
+        TrackLog.d(
+            TAG,
+            "direct: '${target.title}' from ${source.displayName} at ${stream.format.summary}" +
+                if (stream.belowRequest) " (below request)" else "",
+        )
+        return DirectAnswer(stream, errored = failures.any)
     }
 
     /**
@@ -430,6 +510,7 @@ object SourceResolver {
     suspend fun prefetchSubstitute(
         target: TrackMatcher.Target,
         patient: Boolean = false,
+        respectSourceOrder: Boolean = false,
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
@@ -448,11 +529,11 @@ object SourceResolver {
             // mid-track upgrade — the break this lookup exists to avoid.
             // Run as a shared warm-up, not under this call: a skip to this track cancels the caller (the
             // queue moved), and playback then joins the same search instead of starting over — see [warmUpFor].
-            warmUpFor(ranked, target, request).result.await() ?: return null
+            warmUpFor(ranked, target, request, respectSourceOrder).result.await() ?: return null
         } else {
             val quick = ranked.filter { it.kind.worthPrefetching }
             if (quick.isEmpty()) return null
-            bestAcross(quick, target, request) ?: return null
+            bestAcross(quick, target, request, respectSourceOrder = respectSourceOrder) ?: return null
         }
         // Pinning a lossy settle-for locks the track to it before the lossless
         // sources ranked alongside ever get asked — playback then opened
@@ -525,6 +606,8 @@ object SourceResolver {
         playing: StreamFormat? = null,
         servedBy: String? = null,
         byHand: Boolean = false,
+        respectSourceOrder: Boolean = false,
+        losslessSourcesOnly: Boolean = false,
     ): SourceStream? {
         if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
         val request = requestForNow()
@@ -559,10 +642,13 @@ object SourceResolver {
         // and the seam then landed mid-song rather than near its start. Raced,
         // the same swap happens inside a second.
         val (source, chosen) = bestAcross(
-            rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy },
+            rankedAbove(youtube.configId, active).filter {
+                it.configId != servedBy && (!losslessSourcesOnly || it.kind.canServeLossless)
+            },
             target,
             request,
             waitForAll = true,
+            respectSourceOrder = respectSourceOrder,
             strictLength = !byHand,
             // A manual upgrade uses the same artist requirements as first play.
             requireSharedArtist = !byHand,
@@ -906,6 +992,8 @@ object SourceResolver {
         val startedAtMs: Long,
         val early: CompletableDeferred<Pair<MusicSource, SourceStream>?>,
         val result: Deferred<Pair<MusicSource, SourceStream>?>,
+        /** Mobile's source priority ([bestAcross]'s `respectSourceOrder`); [awaitWarmUp] then grants its grace. */
+        val respectSourceOrder: Boolean = false,
     )
 
     private val warmScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -915,8 +1003,12 @@ object SourceResolver {
     /** How long a finished warm-up's answer is reused: about a track's length, well inside stream URL lifetimes. */
     private const val WARM_UP_REUSE_MS = 6 * 60 * 1000L
 
-    private fun warmKey(target: TrackMatcher.Target, request: StreamRequest, ranked: List<MusicSource>): String =
-        "$target|$request|${ranked.joinToString(",") { it.configId }}"
+    private fun warmKey(
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+        ranked: List<MusicSource>,
+        respectSourceOrder: Boolean,
+    ): String = "$target|$request|${ranked.joinToString(",") { it.configId }}|order=$respectSourceOrder"
 
     /** Running, or finished with an answer within [WARM_UP_REUSE_MS]; a finished miss is asked again. */
     private fun WarmUp.reusable(now: Long): Boolean = when {
@@ -929,8 +1021,9 @@ object SourceResolver {
         ranked: List<MusicSource>,
         target: TrackMatcher.Target,
         request: StreamRequest,
+        respectSourceOrder: Boolean = false,
     ): WarmUp {
-        val key = warmKey(target, request, ranked)
+        val key = warmKey(target, request, ranked, respectSourceOrder)
         // The caller's track tag (TrackLog.about) rides along; its Job does not, which is the point.
         val context = currentCoroutineContext().minusKey(Job) + ioDispatcher
         return synchronized(warmLock) {
@@ -940,7 +1033,7 @@ object SourceResolver {
             val early = CompletableDeferred<Pair<MusicSource, SourceStream>?>()
             val result = warmScope.async(context) {
                 try {
-                    bestAcross(ranked, target, request, waitForAll = true, accept = { source, stream ->
+                    bestAcross(ranked, target, request, waitForAll = true, respectSourceOrder = respectSourceOrder, accept = { source, stream ->
                         if (!stream.belowRequest) early.complete(source to stream)
                         true
                     })
@@ -953,7 +1046,7 @@ object SourceResolver {
                     early.complete(null)
                 }
             }
-            WarmUp(now, early, result).also { warmUps[key] = it }
+            WarmUp(now, early, result, respectSourceOrder).also { warmUps[key] = it }
         }
     }
 
@@ -961,17 +1054,26 @@ object SourceResolver {
         ranked: List<MusicSource>,
         target: TrackMatcher.Target,
         request: StreamRequest,
+        respectSourceOrder: Boolean = false,
     ): WarmUp? = synchronized(warmLock) {
-        warmUps[warmKey(target, request, ranked)]?.takeIf { it.reusable(MonotonicClock.nowMs()) }
+        warmUps[warmKey(target, request, ranked, respectSourceOrder)]?.takeIf { it.reusable(MonotonicClock.nowMs()) }
     }
 
-    /** The warm-up's first answer meeting the request, else its final best (null when nothing had the track). */
+    /**
+     * The warm-up's first answer meeting the request, else its final best (null when nothing had the track).
+     * Under source priority the first answer may come from a lower-ranked source, so the joiner waits up to
+     * [SOURCE_ORDER_GRACE_MS] more for the finished, priority-ordered pick, as a fresh mobile search would.
+     */
     internal suspend fun awaitWarmUp(warm: WarmUp): Pair<MusicSource, SourceStream>? {
         if (warm.result.isCompleted) return warm.result.await()
-        return select {
+        val first = select {
             warm.early.onAwait { it ?: warm.result.await() }
             warm.result.onAwait { it }
         }
+        if (!warm.respectSourceOrder || first == null || warm.result.isCompleted) {
+            return if (warm.result.isCompleted) warm.result.await() ?: first else first
+        }
+        return withTimeoutOrNull(SOURCE_ORDER_GRACE_MS) { warm.result.await() } ?: first
     }
 
     private fun rankedAbove(configId: String, active: List<MusicSource>): List<MusicSource> =
@@ -1007,8 +1109,9 @@ object SourceResolver {
      * Rank decides who is *asked* — [rankedAbove] is still what builds this list
      * — and it breaks ties between answers that arrive together, since each
      * sweep folds in everything that has already crossed the line and picks the
-     * best of them with [isBetter]. What it no longer does is let a slow
-     * favourite hold up a fast alternative.
+     * best of them with [isBetter]. Mobile playback gives pending higher-ranked
+     * candidates a single short grace period after the first playable answer.
+     * Patient read-ahead can compare every result while the current song plays.
      *
      * **A slow source is not thereby lost.** Whatever is returned here starts
      * playing; if it is [SourceStream.belowRequest] the track is marked for a
@@ -1042,7 +1145,9 @@ object SourceResolver {
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
         late: CompletableDeferred<SourceStream?>? = null,
-        accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
+        respectSourceOrder: Boolean = false,
+        sourceOrderGraceMs: Long = SOURCE_ORDER_GRACE_MS,
+        accept: suspend (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? {
         // The searches run under their own job rather than this call's, so the
         // ones still going when a lossy answer is taken can outlive it — see
@@ -1054,7 +1159,7 @@ object SourceResolver {
         // Otherwise the caller's own dispatcher, as before.
         val context = currentCoroutineContext().minusKey(Job) + searches
         val scope = CoroutineScope(if (late != null) context + ioDispatcher else context)
-        val running: MutableList<Deferred<Pair<MusicSource, SourceStream?>>> = sources
+        val searchesByRank = sources
             .map { source ->
                 scope.async {
                     source to matchAndStream(
@@ -1067,32 +1172,63 @@ object SourceResolver {
                     )
                 }
             }
-            .toMutableList()
+        val running = searchesByRank.toMutableList()
+        val ranks = sources.mapIndexed { rank, source -> source.configId to rank }.toMap()
+        val rankedSearches = searchesByRank.withIndex().associate { (rank, search) -> search to rank }
         var best: Pair<MusicSource, SourceStream>? = null
         var handedOff = false
+        fun rank(source: MusicSource) = ranks.getValue(source.configId)
+        fun outranks(candidate: Pair<MusicSource, SourceStream>, current: Pair<MusicSource, SourceStream>): Boolean {
+            val (candidateSource, candidateStream) = candidate
+            val (currentSource, currentStream) = current
+            if (!respectSourceOrder) return isBetter(candidateStream.format, currentStream.format)
+            if (candidateStream.belowRequest != currentStream.belowRequest) return !candidateStream.belowRequest
+            val next = candidateStream.format
+            val old = currentStream.format
+            if (next.isDolbyAtmos != old.isDolbyAtmos) return next.isDolbyAtmos
+            if (next.isLossless != old.isLossless) return next.isLossless == true
+            if (next.isLossless == true || next.isDolbyAtmos) return rank(candidateSource) < rank(currentSource)
+            if (isBetter(next, old)) return true
+            return !isBetter(old, next) && rank(candidateSource) < rank(currentSource)
+        }
+        suspend fun collectReady(candidates: List<Deferred<Pair<MusicSource, SourceStream?>>>) {
+            val first = select { candidates.forEach { candidate -> candidate.onAwait { candidate } } }
+            val ready = running.filter { it === first || it.isCompleted }
+            for (done in ready) {
+                val (source, stream) = done.await()
+                if (stream == null) {
+                    if (respectSourceOrder) TrackLog.d(TAG, "source order: ${source.displayName} returned no eligible stream")
+                } else if (!accept(source, stream)) {
+                    if (respectSourceOrder) TrackLog.d(TAG, "source order: ${source.displayName} rejected by playback validation")
+                } else {
+                    val candidate = source to stream
+                    val previous = best
+                    if (previous == null || outranks(candidate, previous)) best = candidate
+                }
+                running.remove(done)
+            }
+        }
         try {
             while (running.isNotEmpty()) {
-                val first = select {
-                    running.forEach { candidate -> candidate.onAwait { candidate } }
-                }
-                // Anything that crossed the line while that one was being waited
-                // on is already sitting there. Folding those in costs no time at
-                // all and is what lets rank break a tie between two sources that
-                // both answered quickly.
-                val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
-                running -= ready.toSet()
-                for (done in ready) {
-                    val (source, stream) = done.await()
-                    if (stream == null) continue
-                    if (!accept(source, stream)) continue
-                    if (isBetter(stream.format, best?.second?.format)) best = source to stream
-                }
-                // Playback needs the first usable answer so sound can start.
-                // An upgrade is different: it runs while audio is already
-                // playing, and its caller explicitly requested every source's
-                // patient result. Let every source finish so a fast lower tier
-                // cannot cancel a later, better rendition.
+                collectReady(running)
                 if (best != null && !waitForAll) break
+            }
+            if (respectSourceOrder && !waitForAll && best != null && sourceOrderGraceMs > 0) {
+                val completed = withTimeoutOrNull(sourceOrderGraceMs) {
+                    while (true) {
+                        val rank = rank(checkNotNull(best).first)
+                        val higher = running.filter { rankedSearches.getValue(it) < rank }
+                        if (higher.isEmpty()) break
+                        collectReady(higher)
+                    }
+                    true
+                }
+                if (completed == null) TrackLog.d(TAG, "source order: higher-ranked lookup exceeded ${sourceOrderGraceMs}ms grace")
+            }
+            if (respectSourceOrder) {
+                best?.let { (source, stream) ->
+                    TrackLog.d(TAG, "source order: chose ${source.displayName} at ${stream.format.summary} (rank ${rank(source) + 1})")
+                }
             }
             // Sound starts on the settle-for (JioSaavn's 320 while lossless was
             // asked for) without waiting, but the sources still searching are
@@ -1119,10 +1255,12 @@ object SourceResolver {
         return best
     }
 
+    private const val SOURCE_ORDER_GRACE_MS = 250L
+
     /** The first of [running] to answer lossless (or Atmos), or null once none has. */
     private suspend fun firstLossless(
         running: MutableList<Deferred<Pair<MusicSource, SourceStream?>>>,
-        accept: (MusicSource, SourceStream) -> Boolean,
+        accept: suspend (MusicSource, SourceStream) -> Boolean,
     ): SourceStream? {
         while (running.isNotEmpty()) {
             val done = select { running.forEach { candidate -> candidate.onAwait { candidate } } }
@@ -1222,6 +1360,8 @@ object SourceResolver {
             if (matches.isEmpty()) continue
             return streamBest(source, matches, target, request)
         }
+        // Named: a silent miss read in the log exactly like a source never asked.
+        TrackLog.d(TAG, "${source.displayName} has no match for '${target.title}' by '${target.artist}'")
         return null
     }
 
@@ -1413,8 +1553,24 @@ object SourceResolver {
         throw e
     } catch (e: Exception) {
         TrackLog.w(TAG, "${source.displayName} failed: ${e::class.simpleName}: ${e.message}")
+        currentCoroutineContext()[SourceFailures]?.any = true
         null
     }
+
+    /**
+     * Marks a search that a source *failed* rather than answered, so a caller
+     * can tell "nobody has this" from "somebody errored" — see [directStream].
+     * Rides in the coroutine context, which [bestAcross]'s searches inherit.
+     */
+    class SourceFailures : kotlin.coroutines.AbstractCoroutineContextElement(SourceFailures) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<SourceFailures>
+
+        @kotlin.concurrent.Volatile
+        var any = false
+    }
+
+    /** [directStream]'s answer: the stream, or null with whether any source errored on the way. */
+    data class DirectAnswer(val stream: SourceStream?, val errored: Boolean)
 
     /**
      * How many answers per query are worth weighing.
@@ -1447,6 +1603,9 @@ object SourceResolver {
      * rounding a runtime differently and nothing else.
      */
     private const val UPGRADE_DRIFT_SEC = 2
+
+    /** How long a direct lookup waits on higher-ranked sources; inside the phone's 15s wait. */
+    private const val DIRECT_BUDGET_MS = 12_000L
 
     /**
      * How close two runtimes have to be to be the same cut of a song.

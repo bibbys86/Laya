@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.Cast
+import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
@@ -55,7 +56,9 @@ object CastController {
 
     private var castContext: CastContext? = null
     private var router: MediaRouter? = null
-    private var selector: MediaRouteSelector? = null
+    private val defaultSelector = MediaRouteSelector.Builder()
+        .addControlCategory(CastMediaControlIntent.categoryForCast(CastOptionsProvider.RECEIVER_ID))
+        .build()
     private var started = false
     private var playback: CastPlayback? = null
 
@@ -134,7 +137,6 @@ object CastController {
     private fun onReady(app: Context, ctx: CastContext) {
         castContext = ctx
         router = MediaRouter.getInstance(app)
-        selector = ctx.mergedSelector
         ctx.sessionManager.addSessionManagerListener(sessionListener, CastSession::class.java)
         update { it.copy(supported = true) }
         // A session that outlived the process: the framework restores it on its
@@ -163,7 +165,7 @@ object CastController {
      */
     fun discover(active: Boolean): () -> Unit {
         val router = router ?: return {}
-        val selector = selector ?: return {}
+        val selector = discoverySelector()
         val callback = object : MediaRouter.Callback() {
             override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) = publishDevices()
             override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) = publishDevices()
@@ -240,8 +242,8 @@ object CastController {
 
     private fun publishDevices() {
         val router = router
-        val selector = selector
-        val devices = if (router == null || selector == null) {
+        val selector = discoverySelector()
+        val devices = if (router == null) {
             emptyList()
         } else {
             router.routes
@@ -258,6 +260,10 @@ object CastController {
         }
         update { it.copy(devices = devices) }
     }
+
+    // CastContext can have no categories yet while the receiver provider starts.
+    private fun discoverySelector(): MediaRouteSelector =
+        castContext?.mergedSelector?.takeUnless { it.isEmpty } ?: defaultSelector
 
     private inline fun update(change: (State) -> State) {
         _state.value = change(_state.value)

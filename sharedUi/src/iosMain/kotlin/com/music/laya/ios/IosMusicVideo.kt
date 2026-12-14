@@ -1,6 +1,7 @@
 package com.music.laya.ios
 
 import com.music.laya.data.settings.AppSettings
+import com.music.laya.data.settings.IosCustomization
 import com.music.laya.data.settings.VideoCropSettler
 import com.music.laya.data.settings.VideoCrop
 import com.music.laya.data.settings.BlackBars
@@ -63,6 +64,8 @@ import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemVideoOutput
 import platform.AVFoundation.AVPlayerLayer
+import platform.AVFoundation.AVURLAsset
+import platform.AVFoundation.AVURLAssetHTTPUserAgentKey
 import platform.AVFoundation.addOutput
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
@@ -172,22 +175,30 @@ internal object IosMusicVideo {
         true
     }
 
-    /** Playlists asked for, by video, with when: a googlevideo manifest lives about six hours. */
-    private val manifests = mutableMapOf<String, Pair<Long, String>>()
+    private data class PictureSource(val url: String, val userAgent: String? = null, val hls: Boolean = true)
 
-    suspend fun manifest(videoId: String): String? {
-        manifests[videoId]?.takeIf { currentTimeMillis() - it.first < MANIFEST_TTL_MS }?.let { return it.second }
-        val url = try {
-            InnerTubeXResolver.videoHlsManifest(videoId)
+    /** Resolved pictures expire independently of the audio cache. */
+    private val pictures = mutableMapOf<Pair<Boolean, String>, Pair<Long, PictureSource>>()
+
+    suspend fun manifest(videoId: String): String? = pictureSource(videoId)?.url
+
+    private suspend fun pictureSource(videoId: String): PictureSource? {
+        val regular = IosCustomization.playbackMode.value.usesRegularYouTube ||
+            player?.song?.let { it.videoId == videoId && it.isRegularYouTube } == true
+        val key = regular to videoId
+        pictures[key]?.takeIf { currentTimeMillis() - it.first < MANIFEST_TTL_MS }?.let { return it.second }
+        val source = try {
+            if (regular) IosRegularYouTube.picture(videoId)?.let { PictureSource(it.url, it.userAgent, it.hls) }
+            else InnerTubeXResolver.videoHlsManifest(videoId)?.let { PictureSource(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            TrackLog.w(TAG, "video: no HLS playlist: ${e.message}", about = videoId)
+            TrackLog.w(TAG, "video lookup failed: ${e.message}", about = videoId)
             null
         } ?: return null
-        if (manifests.size > 8) manifests.clear()
-        manifests[videoId] = currentTimeMillis() to url
-        return url
+        if (pictures.size > 8) pictures.clear()
+        pictures[key] = currentTimeMillis() to source
+        return source
     }
 
     /** The heights [url]'s variants offer that this iPhone decodes, tallest first — the quality drawer's list. */
@@ -280,12 +291,12 @@ internal object IosMusicVideo {
         pictureId = want
         loadJob = scope.launch {
             vp9 // registered before the player chooses its variants
-            val url = manifest(want) ?: return@launch run {
+            val source = pictureSource(want) ?: return@launch run {
                 pip?.stopPictureInPicture()
                 dropPipBridge()
             }
             // Built off the main thread, as the canvas clip is: AVPlayer and its item wait on the media server.
-            val made = withContext(NonCancellable + Dispatchers.Default) { HlsPicture(url) }
+            val made = withContext(NonCancellable + Dispatchers.Default) { HlsPicture(source.url, source.userAgent) }
             if (pictureId != want) return@launch made.release()
             picture = made
             // The layer the next window flies out of plays this video, not the last one's frozen frame.
@@ -294,7 +305,7 @@ internal object IosMusicVideo {
             made.viewSize = viewSize()
             applyCap()
             launch(Dispatchers.Default) { pullFrames(made, want) }
-            launch { quality.value = quality.value.copy(heights = heights(url)) }
+            if (source.hls) launch { quality.value = quality.value.copy(heights = heights(source.url)) }
             preparePictureInPicture()
             follow(made)
         }
@@ -671,14 +682,19 @@ private const val FRAMES_KEPT = 4
  * AVPlayerItemVideoOutput scaled to the view, as [IosCanvasVideo]'s clip, and drawn by Compose.
  */
 @OptIn(ExperimentalForeignApi::class)
-private class HlsPicture(url: String) {
+private class HlsPicture(url: String, userAgent: String?) {
     var player: AVPlayer? = AVPlayer().apply {
         muted = true
         preventsDisplaySleepDuringVideoPlayback = true
         // The picture only; the sound is the audio deck's. An AirPlay video receiver would take the picture alone (#26).
         allowsExternalPlayback = false
         // Background playback left at Automatic: paused behind the app, except in picture in picture.
-        replaceCurrentItemWithPlayerItem(AVPlayerItem.playerItemWithURL(NSURL.URLWithString(url)!!))
+        val source = NSURL.URLWithString(url)!!
+        val item = if (userAgent == null) AVPlayerItem.playerItemWithURL(source) else {
+            val asset = AVURLAsset(source, mapOf(AVURLAssetHTTPUserAgentKey to userAgent))
+            AVPlayerItem.playerItemWithAsset(asset)
+        }
+        replaceCurrentItemWithPlayerItem(item)
     }
         private set
     private var output: AVPlayerItemVideoOutput? = null

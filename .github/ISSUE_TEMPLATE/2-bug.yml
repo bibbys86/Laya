@@ -1,0 +1,66 @@
+name: 버그·앱 꺼짐
+description: 앱이 꺼지거나 화면·로그인·다운로드 등이 이상할 때 (재생 문제는 "재생 문제"로)
+title: "[버그] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        제보해 주셔서 고마워요! 곡이 안 나오거나 끊기는 문제는 **재생 문제** 양식으로 올려 주세요.
+        로그를 붙이기 전에 이메일, 비밀번호, 프록시 주소 같은 개인 정보는 가려 주세요.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 플랫폼
+      options:
+        - Android
+        - iOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 앱 버전
+      description: 설정 페이지 맨 아래 "laya …" 줄에 보이는 버전을 그대로 적어 주세요. 베타라면 베타 번호까지 꼭 적어 주세요.
+      placeholder: 예) 1.9.9-beta.19 (또는 설정 화면 표기 그대로)
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: 재생 경로 (YouTube Music 모드 / YouTube 모드)
+      description: 설정의 "재생 경로"에 고른 값이에요.
+      options:
+        - YouTube Music
+        - YouTube+무손실 (일반 YouTube + 애드온)
+        - 일반 YouTube로만 재생
+    validations:
+      required: true
+  - type: dropdown
+    id: proxy
+    attributes:
+      label: 프록시
+      description: 설정의 "프록시"에 고른 값이에요.
+      options:
+        - 전체
+        - 목록만
+        - 끔
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 무슨 일이 있었나요?
+      description: 기대한 동작과 실제로 일어난 일을 구체적으로 적어 주세요. 오류 문구가 떴다면 그대로 옮겨 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 로그·충돌 기록
+      description: |
+        앱이 꺼지는 문제는 **충돌 기록이 없으면 원인을 찾기 거의 불가능해요.**
+        - iOS: 설정 › 개인정보 보호 및 보안 › 분석 및 향상 › 분석 데이터에서 **Laya로 시작하는 가장 최근 파일**을 공유해 첨부해 주세요.
+        - Android: 앱을 쓸 수 있다면 재생 화면의 곡 메뉴(⋯) 맨 아래 **로그 복사** 내용을 붙여 넣어 주세요.
+        - 여러 화면이나 연속 동작에서 간헐적으로 발생하는 문제는 **설정 › 연속 세션 로그 기록**을 켜고 재현한 뒤 공유/내보내기한 로그를 첨부해 주세요.
+      render: text

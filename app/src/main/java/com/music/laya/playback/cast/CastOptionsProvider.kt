@@ -20,6 +20,9 @@ import com.google.android.gms.cast.framework.media.CastMediaOptions
  * [CastPlayback].
  */
 class CastOptionsProvider : OptionsProvider {
+    companion object {
+        const val RECEIVER_ID = CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
+    }
 
     override fun getCastOptions(context: Context): CastOptions {
         val media = CastMediaOptions.Builder()
@@ -27,7 +30,7 @@ class CastOptionsProvider : OptionsProvider {
             .setMediaSessionEnabled(false)
             .build()
         return CastOptions.Builder()
-            .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+            .setReceiverApplicationId(RECEIVER_ID)
             .setCastMediaOptions(media)
             // Leaving the receiver running after the phone has let go of it
             // keeps a TV on a "casting" screen with nothing driving it.

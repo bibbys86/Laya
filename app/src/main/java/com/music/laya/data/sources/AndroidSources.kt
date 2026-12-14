@@ -73,6 +73,7 @@ suspend fun SourceResolver.resolve(uri: Uri, late: CompletableDeferred<SourceStr
         target = targetIn(uri),
         pickedMix = uri.getQueryParameter(SourceResolver.MIX_PARAM),
         late = late,
+        respectSourceOrder = true,
     )
 }
 

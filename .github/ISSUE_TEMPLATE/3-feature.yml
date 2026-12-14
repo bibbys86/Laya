@@ -1,0 +1,32 @@
+name: 기능 제안
+description: 새 기능이나 개선 아이디어
+title: "[제안] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        아이디어 고마워요! 같은 제안이 이미 있으면 새로 만들기보다 그 이슈에 👍를 남겨 주세요.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 어느 플랫폼에 필요한가요?
+      options:
+        - 둘 다
+        - Android
+        - iOS
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 어떤 점이 불편한가요?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 어떻게 되면 좋을까요?
+      description: 다른 앱에서 본 예시나 스크린샷이 있으면 좋아요.
+    validations:
+      required: true

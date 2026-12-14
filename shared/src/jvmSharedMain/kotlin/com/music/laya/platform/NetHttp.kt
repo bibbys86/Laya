@@ -10,16 +10,21 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 actual object NetHttp {
-    private val derived = ConcurrentHashMap<Pair<Long?, Long?>, OkHttpClient>()
+    private val derived = ConcurrentHashMap<Triple<Boolean, Long?, Long?>, OkHttpClient>()
 
-    private fun clientFor(call: Long?, connect: Long?): OkHttpClient =
-        if (call == null && connect == null) Http.client
-        else derived.getOrPut(call to connect) {
-            Http.client.newBuilder().apply {
+    private fun clientFor(request: HttpRequest): OkHttpClient {
+        val useAppProxy = request.useAppProxyWhenEnabled
+        val call = request.callTimeoutMs
+        val connect = request.connectTimeoutMs
+        val base = if (useAppProxy) Http.catalogClient else Http.client
+        if (call == null && connect == null) return base
+        return derived.getOrPut(Triple(useAppProxy, call, connect)) {
+            base.newBuilder().apply {
                 call?.let { callTimeout(it, TimeUnit.MILLISECONDS) }
                 connect?.let { connectTimeout(it, TimeUnit.MILLISECONDS) }
             }.build()
         }
+    }
 
     actual fun execute(request: HttpRequest): HttpResponse {
         try {
@@ -28,7 +33,7 @@ actual object NetHttp {
                 .method(request.method, body?.toRequestBody(request.contentType?.toMediaTypeOrNull()))
                 .apply { request.headers.forEach { (k, v) -> header(k, v) } }
                 .build()
-            clientFor(request.callTimeoutMs, request.connectTimeoutMs).newCall(req).execute().use { r ->
+            clientFor(request).newCall(req).execute().use { r ->
                 return HttpResponse(r.code, r.headers.toMultimap(), r.body.bytes(), r.request.url.toString())
             }
         } catch (e: IOException) {

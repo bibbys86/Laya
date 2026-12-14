@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import com.music.laya.data.spotify.SPOTIFY_PAGE_PREFIX
 import com.music.laya.data.model.LibraryState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -63,7 +64,9 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -121,6 +124,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import com.music.laya.data.YtMusicRepository
 import com.music.laya.data.matchesSearch
 import com.music.laya.data.sortedForLibrary
 import com.music.laya.data.useTrackTags
@@ -147,7 +151,10 @@ import com.music.laya.data.model.artworkAt
 import com.music.laya.data.model.durationMillis
 import com.music.laya.data.model.playingRowMatcher
 import com.music.laya.data.settings.AppSettings
+import com.music.laya.data.settings.LocalMusicSort
+import com.music.laya.ui.components.DeviceSongFastScroll
 import com.music.laya.ui.components.DownloadedBadge
+import com.music.laya.ui.components.ExplicitBadge
 import com.music.laya.ui.components.ExplicitSongTitle
 import com.music.laya.ui.components.LIBRARY_GRID_SPACING
 import com.music.laya.ui.components.MessageState
@@ -172,6 +179,7 @@ import com.music.laya.ui.theme.ArtworkPalette
 import com.music.laya.ui.theme.rememberArtworkPalette
 import kotlin.math.roundToInt
 
+const val ARTIST_TRACKS_PAGE_PREFIX = "artist-tracks:"
 private const val MAX_ARTIST_SONGS = 20
 private const val SONGS_PER_COLUMN = 4
 private const val ARTIST_ROW_MAX_ITEMS = 5
@@ -307,6 +315,11 @@ fun DetailScreen(
      */
     onToggleLibrary: (() -> Unit)? = null,
     /**
+     * Whether a page with no library control still shows the greyed-out plus. False where the page can never be
+     * saved (the account's own playlist, opened from youtube.com), so a dead button isn't promised.
+     */
+    showLibraryPlaceholder: Boolean = true,
+    /**
      * Subscribes to this artist's channel, or unsubscribes —
      * [DetailPage.subscription] says which way round. The artist page's answer
      * to [onToggleLibrary], and null in the same circumstances: a guest, or a
@@ -344,6 +357,8 @@ fun DetailScreen(
      * [ArtworkPalette] so it reads as this page rather than a sheet over it.
      */
     reorder: (@Composable (ArtworkPalette) -> Unit)? = null,
+    artistTracksTitle: String? = null,
+    onShowAllArtistSongs: ((DetailPage) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A folder keeps its own sort — the one its top bar menu sets — rather
@@ -382,8 +397,11 @@ fun DetailScreen(
     // nobody, so a title that reads as several artists waits for that swap; any
     // other name starts the moment the page opens.
     val nameSettled = !page.title.looksLikeCredit() || page.songs !is UiState.Loading
-    LaunchedEffect(page.browseId, page.title, nameSettled) {
-        if (isArtist && nameSettled) appleArt = DetailExtras.host.artFor(page.title) ?: appleArt
+    // The songs tell Apple's namesakes apart (see AppleArtistArtRepository.artFor): asked again once
+    // they are in, which costs nothing when the first answer was already settled.
+    val songTitles = (page.songs as? UiState.Success)?.data?.map { it.title }
+    LaunchedEffect(page.browseId, page.title, nameSettled, songTitles != null) {
+        if (isArtist && nameSettled) appleArt = DetailExtras.host.artFor(page.title, songTitles) ?: appleArt
     }
     LaunchedEffect(page.browseId, page.title, nameSettled, signatureEnabled, signatureBaseUrl, signatureUpdates) {
         if (!isArtist || !nameSettled) return@LaunchedEffect
@@ -497,6 +515,11 @@ fun DetailScreen(
         }
     }
 
+    val albumVersionsTitle = stringResource(Res.string.album_other_versions)
+    val sections = remember(page.sections, page.albumVersions, albumVersionsTitle) {
+        if (page.albumVersions.isEmpty()) page.sections
+        else page.sections + HomeShelf(albumVersionsTitle, page.albumVersions)
+    }
     AnimatedContent(
         targetState = activeShelf,
         transitionSpec = {
@@ -566,6 +589,7 @@ fun DetailScreen(
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
+                        showLibraryPlaceholder = showLibraryPlaceholder,
                         onDownloadAll = (folder?.onDownload ?: onDownloadSongs)?.let { download -> { download(songs) } },
                     )
                 }
@@ -681,9 +705,23 @@ fun DetailScreen(
                     item {
                         val top = state.data.take(MAX_ARTIST_SONGS)
                         val isCurrentRow = playingRowMatcher(top, currentSong)
+                        val tracksTitle = artistTracksTitle ?: stringResource(Res.string.top_songs)
                         SectionHeading(
-                            title = stringResource(Res.string.top_songs),
+                            title = tracksTitle,
                             palette = palette,
+                            onShowAll = onShowAllArtistSongs?.takeIf { top.isNotEmpty() }?.let { open ->
+                                {
+                                    open(
+                                        DetailPage(
+                                            browseId = ARTIST_TRACKS_PAGE_PREFIX + page.browseId,
+                                            title = tracksTitle,
+                                            subtitle = page.title,
+                                            thumbnailUrl = page.thumbnailUrl,
+                                            songs = state,
+                                        ),
+                                    )
+                                }
+                            },
                             horizontalPadding = ARTIST_CONTENT_GUTTER,
                         )
                         BoxWithConstraints {
@@ -724,9 +762,14 @@ fun DetailScreen(
                             MessageState(stringResource(Res.string.nothing_matches, query))
                         }
                     }
+                    // Spotify fills in the video ID after the row is already visible. In playlist
+                    // order the source position identifies the same row throughout matching.
+                    val useSpotifyPositions = page.browseId.startsWith(SPOTIFY_PAGE_PREFIX) && songSort == SongSort.DEFAULT
                     itemsIndexed(
                         items = matches,
-                        key = { _, entry -> "${entry.index}_${entry.value.videoId}" },
+                        key = { _, entry ->
+                            if (useSpotifyPositions) "spotify_${entry.index}" else "${entry.index}_${entry.value.videoId}"
+                        },
                     ) { position, entry ->
                         val song = entry.value
                         val isCurrent = isCurrentRow(song)
@@ -796,12 +839,10 @@ fun DetailScreen(
                 }
             }
 
-            // Albums / Singles & EPs carousels (artist pages).
-            items(page.sections) { shelf ->
-                val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
-                val displayItems = remember(shelf.items) {
-                    if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
-                }
+            items(sections) { shelf ->
+                val canShowAll = shelf.moreBrowseId != null || shelf.continuation != null ||
+                    shelf.items.size > ARTIST_ROW_MAX_ITEMS
+                val displayItems = remember(shelf.items) { shelf.items.take(ARTIST_ROW_MAX_ITEMS) }
                 Column(Modifier.padding(top = 22.dp)) {
                     SectionHeading(
                         title = shelf.title,
@@ -830,6 +871,18 @@ fun DetailScreen(
             if (isArtist) aboutItem()
         }
 
+                if (reorder == null && folder?.showSongFastScroll == true) {
+                    DeviceSongFastScroll(
+                        songs = queue,
+                        state = listState,
+                        firstSongIndex = if (searching) 3 else 2, // header, optional search, folder tabs
+                        scrollOffset = -searchStop,
+                        songsPerRow = if (folder.songsInGrid) gridColumns else 1,
+                        showSections = folder.sort == LocalMusicSort.TITLE_ASC || folder.sort == LocalMusicSort.TITLE_DESC,
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .padding(top = topBarContentPadding(), bottom = contentPadding.calculateBottomPadding()),
+                    )
+                }
                 if (folder != null && folder.selecting) {
                     folder.SelectionBar(
                         songs = songs,
@@ -843,6 +896,7 @@ fun DetailScreen(
 } else {
     ArtistShelfGridPage(
         shelf = targetShelf,
+        active = targetShelf == activeShelf,
         palette = palette,
         onItemClick = onSectionItemClick,
         onItemLongPress = onSectionItemLongPress,
@@ -873,6 +927,7 @@ private fun ReleaseHeader(
     onShuffle: () -> Unit,
     onArtistClick: ((String, String) -> Unit)?,
     onToggleLibrary: (() -> Unit)?,
+    showLibraryPlaceholder: Boolean,
     /** The Cached songs folder's: saves every track on it to Downloads. Null hides it. */
     onDownloadAll: (() -> Unit)? = null,
 ) {
@@ -1052,7 +1107,7 @@ private fun ReleaseHeader(
                         haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
                         size = RELEASE_SIDE_BUTTON,
                     )
-                } else {
+                } else if (showLibraryPlaceholder) {
                     // Shown but greyed out for a guest, rather than leaving a
                     // hole beside Play.
                     CircleIconButton(
@@ -2221,13 +2276,16 @@ private fun SectionCard(
                 .background(palette.elevated),
         )
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (item.isExplicit) ExplicitBadge(palette.onBackground)
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
             text = item.subtitle,
             style = MaterialTheme.typography.bodyMedium,
@@ -2241,6 +2299,7 @@ private fun SectionCard(
 @Composable
 private fun ArtistShelfGridPage(
     shelf: HomeShelf,
+    active: Boolean,
     palette: ArtworkPalette,
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
@@ -2248,6 +2307,11 @@ private fun ArtistShelfGridPage(
     modifier: Modifier = Modifier,
 ) {
     val gridState = rememberLazyGridState()
+    var cards by remember(shelf) { mutableStateOf(shelf.items) }
+    var needsFirstPage by remember(shelf) { mutableStateOf(shelf.moreBrowseId != null) }
+    var next by remember(shelf) { mutableStateOf(shelf.continuation.takeIf { shelf.moreBrowseId == null }) }
+    var failed by remember(shelf) { mutableStateOf(false) }
+    val seenTokens = remember(shelf) { mutableSetOf<String>() }
     BoxWithConstraints(modifier.fillMaxSize().background(palette.background)) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
         LazyVerticalGrid(
@@ -2263,7 +2327,7 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.title }) { item ->
+            items(cards, key = { it.browseId ?: it.title }) { item ->
                 SectionCard(
                     item = item,
                     palette = palette,
@@ -2271,6 +2335,35 @@ private fun ArtistShelfGridPage(
                     onLongPress = onItemLongPress?.let { { it(item) } },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            if (needsFirstPage || next != null) {
+                item(key = "shelf-loading", span = { GridItemSpan(maxLineSpan) }) {
+                    if (active && !failed) {
+                        LaunchedEffect(shelf, needsFirstPage, next) {
+                            val token = next
+                            YtMusicRepository.artistShelfPage(shelf, token).fold(
+                                onSuccess = { result ->
+                                    val firstPage = needsFirstPage
+                                    // Keep the landing cards if the linked page carries only part of the shelf.
+                                    val combined = if (firstPage) result.items + cards else cards + result.items
+                                    cards = combined.distinctBy { it.browseId }
+                                    token?.let(seenTokens::add)
+                                    needsFirstPage = false
+                                    next = result.continuation?.takeUnless { it in seenTokens }
+                                        ?: shelf.continuation?.takeIf { firstPage && result.items.isEmpty() }
+                                },
+                                onFailure = { failed = true },
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        if (failed) {
+                            TextButton(onClick = { failed = false }) { Text(stringResource(Res.string.retry)) }
+                        } else {
+                            CircularProgressIndicator(Modifier.size(24.dp), color = palette.accent)
+                        }
+                    }
+                }
             }
         }
     }

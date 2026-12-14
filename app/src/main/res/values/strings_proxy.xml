@@ -23,4 +23,7 @@
   <string name="fourpril_conf_import_error">Could not import this configuration.</string>
   <string name="fourpril_conf_importing">Importing .conf…</string>
   <string name="fourpril_conf_engine_error">WireGuard is unavailable on this device.</string>
+  <string name="wireguard_dns_consent_title">Allow WireGuard server DNS lookup?</string>
+  <string name="wireguard_dns_consent_message">This profile uses a server hostname. When Laya starts, it uses your device’s DNS outside the tunnel to find the server’s current IP address. If that lookup fails, traffic set to use WireGuard stays blocked.</string>
+  <string name="wireguard_dns_consent_allow">Allow and import</string>
 </resources>

@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface DetailHost {
     fun cachedArt(name: String): AppleArtistArt? = null
-    suspend fun artFor(name: String): AppleArtistArt? = null
+    suspend fun artFor(name: String, songTitles: List<String>? = null): AppleArtistArt? = null
     val signatureUpdates: StateFlow<Int> get() = NO_UPDATES
     fun signatureBase(enabled: Boolean, url: String): String? = null
     fun cachedSignature(name: String, base: String?): ArtistSignature? = null
@@ -45,6 +45,8 @@ object DetailExtras {
 interface DetailFolder {
     val sort: LocalMusicSort
     val selecting: Boolean
+    val showSongFastScroll: Boolean get() = false
+    val songsInGrid: Boolean get() = false
     val onDownload: ((List<Song>) -> Unit)?
     fun clearSelection()
 

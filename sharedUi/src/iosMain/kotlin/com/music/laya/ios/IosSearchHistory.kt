@@ -13,10 +13,12 @@ import platform.Foundation.NSUserDefaults
 internal object IosSearchHistory {
     private const val KEY = "search_history"
     private const val ADDON_KEY = "addon_search_history"
+    private const val YOUTUBE_KEY = "regular_youtube_search_history"
     private const val MAX_ENTRIES = 20
     private val prefs = NSUserDefaultsSettings(NSUserDefaults.standardUserDefaults)
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(SearchHistoryEntity.serializer())
+    private val querySerializer = ListSerializer(String.serializer())
 
     private val _recent = MutableStateFlow(
         runCatching { json.decodeFromString(serializer, prefs.getString(KEY, "[]")) }.getOrDefault(emptyList()),
@@ -30,25 +32,31 @@ internal object IosSearchHistory {
 
     fun clear() = save(emptyList())
 
-    // The Addons tab remembers words, not entities (Android's SearchHistory.addonRecent).
-    private val addonSerializer = ListSerializer(String.serializer())
-    private val _addonRecent = MutableStateFlow(
-        runCatching { json.decodeFromString(addonSerializer, prefs.getString(ADDON_KEY, "[]")) }.getOrDefault(emptyList()),
-    )
+    private val _youtubeRecent = MutableStateFlow(loadQueries(YOUTUBE_KEY))
+    val youtubeRecent: StateFlow<List<String>> = _youtubeRecent
+    private val _addonRecent = MutableStateFlow(loadQueries(ADDON_KEY))
     val addonRecent: StateFlow<List<String>> = _addonRecent
 
-    fun recordAddon(query: String) {
-        val text = query.trim()
-        if (text.isNotEmpty()) saveAddon((listOf(text) + _addonRecent.value.filterNot { it.equals(text, ignoreCase = true) }).take(MAX_ENTRIES))
+    fun recordYouTube(query: String) = recordQuery(YOUTUBE_KEY, _youtubeRecent, query)
+    fun removeYouTube(query: String) = saveQueries(YOUTUBE_KEY, _youtubeRecent, _youtubeRecent.value - query)
+    fun clearYouTube() = saveQueries(YOUTUBE_KEY, _youtubeRecent, emptyList())
+
+    fun recordAddon(query: String) = recordQuery(ADDON_KEY, _addonRecent, query)
+    fun removeAddon(query: String) = saveQueries(ADDON_KEY, _addonRecent, _addonRecent.value - query)
+    fun clearAddons() = saveQueries(ADDON_KEY, _addonRecent, emptyList())
+
+    private fun loadQueries(key: String): List<String> =
+        runCatching { json.decodeFromString(querySerializer, prefs.getString(key, "[]")) }.getOrDefault(emptyList())
+
+    private fun recordQuery(key: String, history: MutableStateFlow<List<String>>, query: String) {
+        val term = query.trim().takeIf(String::isNotEmpty) ?: return
+        val entries = listOf(term) + history.value.filterNot { it.equals(term, ignoreCase = true) }
+        saveQueries(key, history, entries.take(MAX_ENTRIES))
     }
 
-    fun removeAddon(query: String) = saveAddon(_addonRecent.value.filterNot { it == query })
-
-    fun clearAddons() = saveAddon(emptyList())
-
-    private fun saveAddon(value: List<String>) {
-        _addonRecent.value = value
-        prefs.putString(ADDON_KEY, json.encodeToString(addonSerializer, value))
+    private fun saveQueries(key: String, history: MutableStateFlow<List<String>>, entries: List<String>) {
+        history.value = entries
+        prefs.putString(key, json.encodeToString(querySerializer, entries))
     }
 
     private fun save(value: List<SearchHistoryEntity>) {
