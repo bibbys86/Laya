@@ -75,8 +75,10 @@ internal fun DockTabEditor(layout: DockLayout) {
                         }
                     },
                 )
-                Icon(item.icon, contentDescription = null, modifier = Modifier.size(22.dp))
+                Icon(item.icon, contentDescription = null, modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onBackground)
                 Text(item.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Switch(
                     checked = visible,
