@@ -4,7 +4,9 @@ name: iOS IPA
 # docs/IOS-CUSTOMIZATION.md builds it by hand: iosApp/scripts/make-ipa.sh.
 on:
   push:
-    branches: [bibbys-ios]
+    # merge/**: an upstream merge is built on its own branch before bibbys-ios moves to it
+    # (workflow_dispatch only runs workflows the default branch has, and main has none of this).
+    branches: [bibbys-ios, 'merge/**']
     paths-ignore:
       - '**.md'
   workflow_dispatch:
