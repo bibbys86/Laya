@@ -465,7 +465,7 @@ object TrackMatcher {
             val last = words.last()
             if (last in TRAILING_NOISE) words = words.dropLast(1)
             else if (last in TRAILING_TAKES) {
-                versions += last
+                versions += canonicalTake(last)
                 words = words.dropLast(1)
             } else break
         }
@@ -507,7 +507,13 @@ object TrackMatcher {
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
-        val marks = words.filter { it in VERSION_WORDS }
+        // "(MR)" / "(MR Ver.)", the Korean album's backing track. Only an aside that is nothing but the
+        // mark: "Mr. Chu" and "Mr. Simple" are titles, and their "mr" must stay a word of one.
+        if (words.filterNot { it in MR_COMPANIONS } == listOf("mr")) {
+            versions += "instrumental"
+            return
+        }
+        val marks = words.filter { it in VERSION_WORDS }.map(::canonicalTake)
         if (marks.isNotEmpty()) {
             versions += marks
             return
@@ -959,7 +965,25 @@ object TrackMatcher {
         "インスト", "バージョン", "歌ってみた", "踊ってみた", "弾いてみた",
         "翻唱", "现场", "混音",
         "커버", "라이브", "리믹스",
+        // How a Korean album bills its backing track ("좋은 날 (Inst.)", "(반주)"); read as
+        // "instrumental" by [canonicalTake], so either spelling meets the other. "MR" is
+        // [classify]'s, alone in its aside only.
+        "inst", "인스트", "인스트루멘탈", "반주", "엠알",
     )
+
+    /**
+     * The no-vocal spellings filed as the one take, so "(Inst.)" on one side and "(Instrumental)"
+     * on the other are the same recording, and neither is the vocal one.
+     */
+    private val NOVOCAL_SPELLINGS = mapOf(
+        "inst" to "instrumental", "인스트" to "instrumental", "인스트루멘탈" to "instrumental",
+        "반주" to "instrumental", "엠알" to "instrumental",
+    )
+
+    private fun canonicalTake(word: String): String = NOVOCAL_SPELLINGS[word] ?: word
+
+    /** What may stand beside "MR" in an aside that is still only the mark: "(MR Ver.)". */
+    private val MR_COMPANIONS = setOf("ver", "version")
 
     /**
      * The [VERSION_WORDS] that are a take even printed bare at the end of a
@@ -970,6 +994,7 @@ object TrackMatcher {
      */
     private val TRAILING_TAKES = setOf(
         "instrumental", "karaoke", "acapella", "acappella", "remix", "rmx", "nightcore",
+        "inst", "인스트루멘탈", "반주",
     )
 
     /**
