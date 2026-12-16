@@ -25,7 +25,7 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
     /// its own automatic updates to the system's now-playing state — the canvas loop and a music video's
     /// silent picture included — so a canvas looping over paused music kept the lock screen / Dynamic
     /// Island on the playing state no matter what the app published. A session follows only its players,
-    /// and the decks are the same two objects for the app's life (swapDecks only renames them).
+    /// and the decks are the same two objects for the app's life (swapDecks only renames them; a failed one is replaced, see freshDeck).
     private lazy var nowPlayingSession: MPNowPlayingSession = {
         let session = MPNowPlayingSession(players: [player, idle])
         session.automaticallyPublishesNowPlayingInfo = false
@@ -145,6 +145,22 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
             lock.unlock()
             if starting { nativeLog(String(format: "AudioEngine: main thread not answering for %.1f s", silent), warn: true) }
         }
+    }
+
+    private func freshDeck(replacing dead: AVQueuePlayer) -> AVQueuePlayer {
+        print("AudioEngine: deck failed (\(dead.error?.localizedDescription ?? "-")); replacing it")
+        dead.pause()
+        dead.removeAllItems()
+        timeObservers.removeAll { entry in
+            guard entry.0 === dead else { return false }
+            dead.removeTimeObserver(entry.1)
+            return true
+        }
+        let deck = AVQueuePlayer()
+        observeDeck(deck) // the dead deck's KVO blocks stay but only act for self.player, which it no longer is
+        nowPlayingSession.removePlayer(dead)
+        nowPlayingSession.addPlayer(deck)
+        return deck
     }
 
     private func observeDeck(_ deck: AVQueuePlayer) {
@@ -275,6 +291,9 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
 
     func play(url: String, headers: [String: String], mimeType: String, contentLength: Int64, chunkBytes: Int64, fileDurationMs: Int64) {
         let asked = CACurrentMediaTime()
+        // A new track ends a FLAC's head wait at once rather than queueing behind it (see waitForFlacHead).
+        let abort: () -> Void = { [weak self] in self?.headWait?() }
+        if Thread.isMainThread { abort() } else { DispatchQueue.main.async(execute: abort) }
         onMain { self.playOnMain(url: url, headers: headers, mimeType: mimeType, contentLength: contentLength,
                                  chunkBytes: chunkBytes, fileDurationMs: fileDurationMs, asked: asked) }
     }
@@ -299,7 +318,9 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
         heldCalls = heldCalls ?? []
         // The opening range through the app proxy gets short time limits (ChunkedResourceLoader.proxyOpeningTimeouts).
         let fastProxyOpening = YTMUWGActiveThisLaunch()
-        Self.assetQueue.async { [weak self] in
+        let buildItem = { [weak self] in
+          guard let self else { return }
+          Self.assetQueue.async { [weak self] in
             let built = Self.build(url: url, headers: headers, mimeType: mimeType, contentLength: contentLength,
                                    chunkBytes: chunkBytes, fastProxyOpening: fastProxyOpening)
             DispatchQueue.main.async {
@@ -314,7 +335,64 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
                 }
                 self.release(held)
             }
+          }
         }
+        // A streamed FLAC goes to AVPlayer only once its head is on disk; calls meanwhile stay held, as for a build.
+        if mimeType == "audio/flac", chunkBytes >= Int64.max / 2, let source = URL(string: url), !source.isFileURL {
+            return waitForFlacHead(source, headers: headers) { [weak self] ready in
+                guard let self else { return }
+                if ready == true, self.playGeneration == generation {
+                    lap("FLAC head")
+                    return buildItem()
+                }
+                let held = self.heldCalls ?? []
+                self.heldCalls = nil
+                if ready == false, self.playGeneration == generation {
+                    nativeLog("AudioEngine: FLAC head not there in \(Self.flacHeadTimeout)s; asking for another source")
+                    self.listener?.onError(message: "Source too slow to start", httpStatus: 0)
+                }
+                self.release(held)
+            }
+        }
+        buildItem()
+    }
+
+    /// Ends the FLAC head wait in progress, if any (main thread).
+    private var headWait: (() -> Void)?
+    private var headGen = 0
+    private static let flacHeadBytes: Int64 = 512 * 1024
+    private static let flacHeadTimeout: Double = 4
+
+    /// A streamed FLAC is handed to AVPlayer only once its first [flacHeadBytes] are on disk. iOS parses FLAC in
+    /// mediaparserd, which holds mediaplaybackd's lock while it waits for bytes: a slow source left it waiting until
+    /// iOS killed mediaplaybackd (RPCTimeout), and AVPlayer failed with -11819, "Cannot Complete Action". Not there in
+    /// [flacHeadTimeout]: reported as a failure, so Kotlin plays the next source instead. [then] gets true (ready),
+    /// false (timed out) or nil (a newer play ended the wait). Guards the start only; a stall mid-song can still hang
+    /// it (the fresh deck in stop and the next source recover).
+    private func waitForFlacHead(_ source: URL, headers: [String: String], then: @escaping (Bool?) -> Void) {
+        let entry = StreamCache.shared.acquire(source, headers: headers)
+        let started = CACurrentMediaTime()
+        var token: Int?
+        var over = false
+        headGen += 1
+        let gen = headGen
+        func end(_ ready: Bool?) {
+            guard !over else { return }
+            over = true
+            if gen == headGen { headWait = nil }
+            token.map { entry.cancelWait($0) }
+            if ready == true {
+                nativeLog("AudioEngine: FLAC head ready in \(Int((CACurrentMediaTime() - started) * 1000)) ms")
+                // Held a while longer so the item's loader picks the download up rather than restarting it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { entry.release() }
+            } else {
+                entry.release()
+            }
+            then(ready)
+        }
+        headWait = { end(nil) }
+        token = entry.wait(for: Self.flacHeadBytes, on: .main) { end(true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.flacHeadTimeout) { end(false) }
     }
 
     private func startBuilt(_ built: Built?, fileDurationMs: Int64, asked: CFTimeInterval,
@@ -546,6 +624,10 @@ final class AVAudioEngineImpl: NSObject, AudioEngine {
         cancelSwap(resume: false)
         pendingNext = nil
         cancelNextPreparation()
+        // An AVPlayer that failed (a FLAC the decoder choked on: "Cannot Complete Action") stays failed for good and
+        // fails every item it is handed after, so every song "couldn't play" until the app restarted. A new deck instead.
+        if player.status == .failed { player = freshDeck(replacing: player) }
+        if idle.status == .failed { idle = freshDeck(replacing: idle) }
         for deck in [player, idle] { deck.pause(); deck.removeAllItems(); deck.volume = appGain }
         fade = nil
         easing = false
