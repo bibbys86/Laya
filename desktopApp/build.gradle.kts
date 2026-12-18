@@ -421,9 +421,12 @@ val buildSpeechNative by tasks.registering {
     val speechSource = project.file("native/speech")
     // Music recognition's result notification on macOS (UserNotifications), built alongside.
     val notifySource = project.file("native/notify/LayaNotify.swift")
+    // The system's Now Playing on macOS (MediaPlayer), built alongside too.
+    val nowPlayingSource = project.file("native/nowplaying/LayaNowPlaying.swift")
     val onWindows = targetOs == "windows" && !crossBuildingForWindows
     inputs.dir(speechSource)
     inputs.file(notifySource)
+    inputs.file(nowPlayingSource)
     inputs.property("target", targetOs)
     outputs.dir(outputDir)
     onlyIf {
@@ -472,6 +475,14 @@ val buildSpeechNative by tasks.registering {
                 "-target", if (isArm64) "arm64-apple-macos11" else "x86_64-apple-macos11",
                 "-o", File(outputDir, "liblaya_notify.dylib").absolutePath,
                 notifySource.absolutePath,
+            )
+        }.result.get().assertNormalExitValue()
+        providers.exec {
+            commandLine(
+                findOnPath("swiftc")!!.absolutePath, "-emit-library", "-O",
+                "-target", if (isArm64) "arm64-apple-macos11" else "x86_64-apple-macos11",
+                "-o", File(outputDir, "liblaya_nowplaying.dylib").absolutePath,
+                nowPlayingSource.absolutePath,
             )
         }.result.get().assertNormalExitValue()
     }

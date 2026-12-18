@@ -94,7 +94,7 @@ jobs:
           -Porg.gradle.java.installations.auto-detect=false -Porg.gradle.java.installations.auto-download=false
           -Porg.gradle.java.installations.paths="$JAVA_HOME"
 
-      # What the hand-built DMG was checked for: the four dylibs inside the app jar, and the bundled runtime.
+      # What the hand-built DMG was checked for: the five dylibs inside the app jar, and the bundled runtime.
       - name: Check the DMG
         run: |
           dmg=$(ls desktopApp/build/compose/binaries/main/dmg/*.dmg)
@@ -106,7 +106,7 @@ jobs:
           runtime=$(grep '^JAVA_VERSION=' "$app/Contents/runtime/Contents/Home/release")
           echo "$runtime"
           missing=""
-          for lib in libytmuwg liblaya_analysis liblaya_speech liblaya_notify; do
+          for lib in libytmuwg liblaya_analysis liblaya_speech liblaya_notify liblaya_nowplaying; do
             grep -q "native/$lib.dylib" dylibs.txt || missing="$missing $lib"
           done
           hdiutil detach "$mnt" >/dev/null

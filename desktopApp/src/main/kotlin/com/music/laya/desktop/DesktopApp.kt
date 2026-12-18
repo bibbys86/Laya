@@ -1892,10 +1892,11 @@ fun LayaDesktopApp() {
         mprisController.start()
         onDispose { mprisController.stop() }
     }
-    // The Windows half of the same idea. Linux has MPRIS above; on Windows this
-    // is what the media keys and the volume flyout's card talk to.
+    // The Windows and macOS halves of the same idea. Linux has MPRIS above; on Windows this
+    // is what the media keys and the volume flyout's card talk to, on macOS Control Center's
+    // Now Playing and the menu-bar players that read it.
     DisposableEffect(playbackEngine) {
-        DesktopWindowsMedia.start(
+        val mediaController =
             DesktopWindowsMedia.Controller(
                 onPlay = ::playFromUser,
                 onPause = ::pauseFromUser,
@@ -1908,9 +1909,13 @@ fun LayaDesktopApp() {
                         partySync.onLocalIntent()
                     }
                 },
-            ),
-        )
-        onDispose { DesktopWindowsMedia.stop() }
+            )
+        DesktopWindowsMedia.start(mediaController)
+        DesktopMacNowPlaying.start(mediaController)
+        onDispose {
+            DesktopWindowsMedia.stop()
+            DesktopMacNowPlaying.stop()
+        }
     }
 
     LaunchedEffect(playbackSpeed) { playbackEngine.setPlaybackSpeed(playbackSpeed) }
@@ -2386,6 +2391,14 @@ fun LayaDesktopApp() {
     val systemArt by DesktopSystemArt.changes.collectAsState()
     LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.durationMs, systemArt) {
         DesktopWindowsMedia.publish(playback)
+    }
+    // macOS runs the clock itself from what it was last told, so a jump of the playhead (a seek,
+    // a replaced copy) and a speed change are news too, besides what Windows is sent.
+    LaunchedEffect(
+        playback.song?.videoId, playback.song?.title, playback.isPlaying, playback.durationMs,
+        playback.seeks, playbackSpeed, systemArt,
+    ) {
+        DesktopMacNowPlaying.publish(playback, playbackSpeed)
     }
     LaunchedEffect(systemArt) { mprisController.refreshArt() }
     // Refetched on opening the page rather than cached for the session: the
