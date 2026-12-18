@@ -4,6 +4,10 @@ import com.music.laya.data.model.Song
 import com.music.laya.data.NerdStats
 import com.music.laya.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -190,20 +194,16 @@ data class DesktopStreamFormat(
  */
 internal object DesktopStreamClient {
     suspend fun resolve(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
-        val url = withContext(Dispatchers.IO) {
-            ceiling.set(maxKbps)
-            try {
-                StreamResolver.resolve(song.videoId)
-            } finally {
-                ceiling.remove()
-            }
-        }
-        DesktopTrackLog.log("  youtube: resolved '${song.title}' through InnerTubeX")
+        val (playedId, url) = withContext(Dispatchers.IO) { resolvePlayable(song, maxKbps) }
+        DesktopTrackLog.log(
+            "  youtube: resolved '${song.title}' through InnerTubeX" +
+                if (playedId != song.videoId) " (as $playedId)" else "",
+        )
         DesktopStream(
             url = url,
             format = DesktopStreamFormat(
                 codec = mimeOf(url),
-                kbps = NerdStats.pickedBitrateKbps(song.videoId),
+                kbps = NerdStats.pickedBitrateKbps(playedId),
             ),
             headers = StreamResolver.mediaHeadersFor(url),
             sourceId = "youtube",
@@ -214,6 +214,52 @@ internal object DesktopStreamClient {
     }
 
     suspend fun resolveUrl(song: Song): Result<String> = resolve(song).map(DesktopStream::url)
+
+    /**
+     * The video that plays [song] here and its stream: its own, or — when its own is blocked here
+     * (see [DesktopBlockedRelease]) — another upload of it. Both are asked at once: the blocked
+     * check answers in a fraction of a second, while a blocked video's own walk takes up to a
+     * minute and a half to give up. Whichever plays first wins; a video that plays keeps its own.
+     */
+    private suspend fun resolvePlayable(song: Song, maxKbps: Int): Pair<String, String> = coroutineScope {
+        DesktopBlockedRelease.savedAlias(song.videoId)?.let { alias ->
+            val played = attempt { streamUrl(alias, maxKbps) }
+            if (played.isSuccess) return@coroutineScope alias to played.getOrThrow()
+            DesktopTrackLog.log("  youtube: the upload that played '${song.title}' before ($alias) no longer does")
+            DesktopBlockedRelease.forgetAlias(song.videoId)
+        }
+        val own = async { attempt { streamUrl(song.videoId, maxKbps) } }
+        val other = async {
+            val id = DesktopBlockedRelease.replacementFor(song) ?: return@async null
+            attempt { streamUrl(id, maxKbps) }.getOrNull()?.let { id to it }
+        }
+        val ownFirst = select<Boolean> {
+            own.onAwait { true }
+            other.onAwait { false }
+        }
+        if (ownFirst && own.await().isSuccess) {
+            other.cancel()
+            return@coroutineScope song.videoId to own.await().getOrThrow()
+        }
+        other.await()?.let { replacement ->
+            own.cancel()
+            DesktopBlockedRelease.saveAlias(song.videoId, replacement.first)
+            return@coroutineScope replacement
+        }
+        song.videoId to own.await().getOrThrow()
+    }
+
+    private suspend fun streamUrl(videoId: String, maxKbps: Int): String =
+        withContext(ceiling.asContextElement(maxKbps)) { StreamResolver.resolve(videoId) }
+
+    /** [block]'s outcome, failures included; cancellation still cancels. */
+    private inline fun <T> attempt(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
 
     /**
      * The ceiling a resolve on this thread was asked for, read by

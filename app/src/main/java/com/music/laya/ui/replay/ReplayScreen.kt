@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -107,6 +108,7 @@ fun ReplayScreen(
     onOpenArtist: (String?, String) -> Unit,
     onOpenAlbum: (String?, String, String?, String?) -> Unit,
     onShare: () -> Unit,
+    onReset: (() -> Unit)?,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
@@ -175,6 +177,11 @@ fun ReplayScreen(
             contentPadding = contentPadding,
         ) {
             item("heading") { Heading(state, onPeriodChange, dark) }
+            if (onReset != null) {
+                item("reset") {
+                    ReplayActionRow(Icons.Rounded.DeleteOutline, stringResource(R.string.reset_replay), dark, onReset)
+                }
+            }
 
             when {
                 state.loading && summary == null -> item("loading") {
@@ -258,7 +265,6 @@ fun ReplayScreen(
                 }
             }
         }
-
     }
 }
 

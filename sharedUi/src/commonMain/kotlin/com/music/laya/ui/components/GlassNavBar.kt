@@ -9,13 +9,19 @@
 
 package com.music.laya.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,14 +80,15 @@ import com.music.laya.ui.components.floatingtabbar.FloatingTabBarScrollConnectio
 import com.music.laya.ui.haptics.Haptic
 import com.music.laya.ui.haptics.rememberHaptics
 import com.music.laya.ui.player.PlayerDock
+import com.music.laya.ui.player.LocalMiniAutoMixArtwork
 import com.music.laya.ui.player.rememberRemoteArtworkUrl
 
 /**
  * The liquid glass navigation bar: the iOS 26 shape where the now playing
  * controls and the tabs are one component rather than two stacked bars.
  *
- * Expanded, it is a full width now playing pill sitting over the tab pill and a
- * separate circular Search tab. Scrolling down collapses it inline — the tabs
+ * Expanded, it is a full width now playing pill sitting over the tab pill, with
+ * Search as the pill's last tab. Scrolling down collapses it inline — the tabs
  * fold down to just the selected one, the now playing controls narrow into the
  * gap between it and Search, and the whole thing becomes a single row the width
  * of the screen. Scrolling back up expands it. The fold is driven by
@@ -117,7 +124,13 @@ fun GlassNavBar(
     pull: MiniPlayerPull? = null,
     onDismissPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** Stable logical identities, independent of the visible positions. */
+    tabKeys: List<Any>? = null,
+    showLabels: Boolean = true,
+    detachLastTab: Boolean = true,
 ) {
+    val keys = tabKeys ?: remember(tabs.size) { tabs.indices.toList() }
+    require(keys.size == tabs.size && keys.distinct().size == keys.size)
     // Held for the same reason [tabs] is. The glass factory below closes over
     // this shape, and a fresh RoundedCornerShape each pass means a fresh factory
     // lambda, which the tab bar sees as a changed argument and recomposes on.
@@ -134,10 +147,8 @@ fun GlassNavBar(
     // handler out of the key.
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
 
-    // Search is the odd one out in the iOS 26 layout: a circle of its own beside
-    // the pill rather than a quarter of it. It is the last tab in Laya's
-    // order, which is where the shape wants it anyway.
-    val standaloneIndex = tabs.lastIndex
+    // Search can detach when it is still the dock's last tab.
+    val standaloneIndex = if (detachLastTab && tabs.size > 1) tabs.lastIndex else -1
 
     // A factory, not a value — see the note in FloatingTabBar's header. Each of
     // the three surfaces gets its own glass modifier and so its own shape cache.
@@ -145,7 +156,7 @@ fun GlassNavBar(
     val glassSurface: @Composable () -> Modifier = { Modifier.liquidGlass(shape = pillShape, surfaceTint = barTint) }
 
     FloatingTabBar(
-        selectedTabKey = selectedIndex,
+        selectedTabKey = keys.getOrNull(selectedIndex),
         scrollConnection = scrollConnection,
         modifier = modifier
             .windowInsetsPadding(floatingBarInsets)
@@ -220,13 +231,14 @@ fun GlassNavBar(
         // inset the ripple.
         sizes = FloatingTabBarDefaults.sizes(
             tabBarContentPadding = PaddingValues(PILL_INSET),
-            tabExpandedContentPadding = PaddingValues(vertical = TAB_VERTICAL_PADDING),
+            tabExpandedContentPadding = PaddingValues(vertical = if (showLabels) TAB_VERTICAL_PADDING else 12.dp),
         ),
         // Held too: this is declared `Any?`, so a fresh list every pass is a
         // changed argument by identity and defeats skipping on its own.
-        contentKey = remember(selectedIndex, tabs, contentColor) {
-            listOf(selectedIndex, tabs, contentColor)
+        contentKey = remember(selectedIndex, tabs, contentColor, keys, showLabels, standaloneIndex) {
+            listOf(selectedIndex, tabs, contentColor, keys, showLabels, standaloneIndex)
         },
+        mergeStandaloneWhenExpanded = true,
     ) {
         tabs.forEachIndexed { index, tab ->
             val isSelected = index == selectedIndex
@@ -235,59 +247,46 @@ fun GlassNavBar(
                 if (!isSelected) haptics.play(Haptic.Select)
                 currentOnTabSelected(index)
             }
+            val icon = @Composable {
+                Icon(
+                    imageVector = tab.icon,
+                    contentDescription = tab.label,
+                    tint = tint,
+                    modifier = Modifier.size(25.dp),
+                )
+            }
+            val title = @Composable {
+                if (showLabels) Text(
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // The library's Tab stacks the glyph and the label
+                    // with nothing between them; the plain bar spaces
+                    // them, and this is where that gap goes.
+                    modifier = Modifier.padding(top = TAB_ICON_LABEL_GAP),
+                )
+            }
             if (index == standaloneIndex) {
-                standaloneTab(
-                    key = index,
-                    icon = {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(25.dp),
-                        )
-                    },
-                    onClick = onClick,
-                )
+                // Titled for the expanded bar, where it is the pill's last tab.
+                standaloneTab(key = keys[index], icon = icon, onClick = onClick, title = title)
             } else {
-                tab(
-                    key = index,
-                    icon = {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(25.dp),
-                        )
-                    },
-                    title = {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            // The library's Tab stacks the glyph and the label
-                            // with nothing between them; the plain bar spaces
-                            // them, and this is where that gap goes.
-                            modifier = Modifier.padding(top = TAB_ICON_LABEL_GAP),
-                        )
-                    },
-                    onClick = onClick,
-                )
+                tab(key = keys[index], icon = icon, title = title, onClick = onClick)
             }
         }
     }
 }
 
 /**
- * The tabs as a vertical glass column, for an unfolded Duo: placed in the side status column's strip, where
- * BitChord's system tab bar sits on the same device, so the tabs never fold away under a scroll (#18).
- * Same glyphs, tints, haptics and glass as [GlassNavBar]'s pill.
+ * The Duo's vertical glass column. The surviving tab stays in the same column as the other
+ * buttons shrink away, so the glass and its bottom anchor follow the scroll animation.
  */
 @Composable
 fun GlassTabRail(
     tabs: List<BottomTab>,
     selectedIndex: Int,
+    collapsedIndex: Int?,
     onTabSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -302,20 +301,28 @@ fun GlassTabRail(
     ) {
         tabs.forEachIndexed { index, tab ->
             val isSelected = index == selectedIndex
-            // The indicator and the tint ease between tabs rather than jumping.
-            val fill by animateColorAsState(if (isSelected) indicator else Color.Transparent, label = "railIndicator")
-            val tint by animateColorAsState(if (isSelected) contentColor else unselectedColor, label = "railTint")
-            Box(
-                // The selection is a tall capsule filling the rail's width, as the system's vertical tab bar draws it.
-                Modifier.fillMaxWidth().height(64.dp).padding(vertical = 2.dp).clip(RoundedCornerShape(percent = 50)).background(fill)
-                    .clickable {
-                        if (!isSelected) haptics.play(Haptic.Select)
-                        onTabSelected(index)
-                    },
-                contentAlignment = Alignment.Center,
+            val visible = collapsedIndex == null || collapsedIndex == index
+            AnimatedVisibility(
+                visible = visible,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
             ) {
-                Icon(tab.icon, contentDescription = tab.label, tint = tint,
-                    modifier = Modifier.size(25.dp))
+                val compact = collapsedIndex == index
+                val highlighted = isSelected || compact
+                val height by animateDpAsState(if (compact) 44.dp else 64.dp, label = "railTabHeight")
+                val fill by animateColorAsState(if (highlighted) indicator else Color.Transparent, label = "railIndicator")
+                val tint by animateColorAsState(if (highlighted) contentColor else unselectedColor, label = "railTint")
+                Box(
+                    Modifier.fillMaxWidth().height(height).padding(vertical = 2.dp)
+                        .clip(pillShape).background(fill).clickable(enabled = visible) {
+                            if (!isSelected) haptics.play(Haptic.Select)
+                            onTabSelected(index)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(tab.icon, contentDescription = tab.label, tint = tint,
+                        modifier = Modifier.size(25.dp))
+                }
             }
         }
     }
@@ -471,8 +478,11 @@ private fun GlassNowPlaying(
                     .clip(RoundedCornerShape(artCorner))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                AsyncImage(
-                    model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX),
+                val miniArtModel = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
+                // AutoMix's artwork transition, where the host provides it.
+                val autoMixArtwork = LocalMiniAutoMixArtwork.current
+                if (autoMixArtwork != null) autoMixArtwork(miniArtModel, Modifier.matchParentSize()) else AsyncImage(
+                    model = miniArtModel,
                     contentDescription = null,
                     // A music video's frame is 16:9: cropped to the square, as every other cover is.
                     contentScale = ContentScale.Crop,
@@ -482,7 +492,8 @@ private fun GlassNowPlaying(
                 // "Prefer music-only version", only once the listener switched to the video.
                 val preferMusicOnly by AppSettings.preferMusicOnly.collectAsStateWithLifecycle()
                 val watchingVideo by MusicVideoChoice.watching.collectAsStateWithLifecycle()
-                if (MusicVideoChoice.pictureWanted(song, preferMusicOnly, watchingVideo)) {
+                val hidingVideo by MusicVideoChoice.hiding.collectAsStateWithLifecycle()
+                if (MusicVideoChoice.pictureWanted(song, preferMusicOnly, watchingVideo, hidingVideo)) {
                     PlayerPlatform.host.MiniPlayerVideo(song.videoId, Modifier.matchParentSize())
                 }
             }
@@ -524,6 +535,22 @@ private fun GlassNowPlaying(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            // Previous, play, next, as Melo's mini player has them. Dropped inline with next.
+            if (!isInline) {
+                IconButton(
+                    onClick = {
+                        haptics.play(Haptic.SkipPrevious)
+                        onPrevious()
+                    },
+                    enabled = !controlsLocked,
+                    modifier = Modifier.size(glyphSlot),
+                ) {
+                    MiniPlayerPreviousGlyph(
+                        tint = contentColor.copy(alpha = if (controlsLocked) 0.3f else 1f),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
             }
             if (isLoading) {
                 Box(Modifier.size(glyphSlot), contentAlignment = Alignment.Center) {

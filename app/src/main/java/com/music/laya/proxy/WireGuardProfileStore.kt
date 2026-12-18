@@ -61,13 +61,13 @@ object WireGuardProfileStore {
     }
 
     @Synchronized
-    fun saveValidated(context: Context, profile: String) {
+    fun saveValidated(context: Context, profile: String, allowEndpointDns: Boolean = false) {
         val plaintext = profile.toByteArray(StandardCharsets.UTF_8)
         require(plaintext.isNotEmpty() && plaintext.size <= MAX_PROFILE_BYTES) { "Invalid profile size" }
         try {
             // Native validates the exact supported subset; unsupported directives
             // (especially PreUp/PostUp shell hooks) are rejected, never executed.
-            NativeTunnel.validate(profile)
+            WireGuardEndpoint.validate(profile, allowEndpointDns, NativeTunnel::validate)
             val cipher = Cipher.getInstance(AES)
             cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
             cipher.updateAAD(magic)

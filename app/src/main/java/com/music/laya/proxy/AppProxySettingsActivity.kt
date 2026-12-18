@@ -18,6 +18,10 @@ import com.music.laya.data.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.music.laya.data.AppProxyScope
+import com.music.laya.data.settings.IosCustomization
+import com.music.laya.data.settings.IosPlaybackMode
+import com.music.laya.data.settings.ProxyServerAddress
 import com.music.laya.ui.androidText
 import com.music.laya.ui.screens.SettingsGroup
 import com.music.laya.ui.screens.SettingsRow
@@ -26,18 +30,29 @@ import com.music.laya.ui.theme.LayaTheme
 
 /** The same app-local route is frozen for API, streams, downloads and Chromium. */
 class AppProxySettingsActivity : AppCompatActivity() {
+    companion object {
+        internal const val EXTRA_PROXY_SCOPE = "proxy_scope"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val requestedScope = AppProxyScope.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_PROXY_SCOPE) }
         setContent { LayaTheme {
             val initial = remember { AppProxyStore.read(this) }
-            var kind by remember { mutableStateOf(initial.kind) }
-            var host by remember { mutableStateOf(initial.host) }
-            var port by remember { mutableStateOf(if (initial.port == 0) "" else initial.port.toString()) }
+            val hasServer = initial.kind in setOf(AppProxyKind.HTTP, AppProxyKind.HTTPS, AppProxyKind.SOCKS5)
+            val defaultKind = if (initial.kind == AppProxyKind.DIRECT) AppProxyKind.HTTP else initial.kind
+            var kind by remember { mutableStateOf(defaultKind) }
+            var host by remember { mutableStateOf(if (hasServer) initial.host else "") }
+            var port by remember { mutableStateOf(if (hasServer) initial.port.toString() else "") }
             var username by remember { mutableStateOf(initial.username) }
             // Reuse the saved password only for the same proxy and user name.
             var password by remember { mutableStateOf("") }
-            val sameLogin = kind == initial.kind && host.trim().equals(initial.host, ignoreCase = true) &&
-                port.toIntOrNull() == initial.port && username.trim() == initial.username
+            val serverAddress = ProxyServerAddress.parse(host)
+            val serverKind = serverAddress?.let { AppProxyKind.valueOf(it.scheme.uppercase()) } ?: kind
+            val serverHost = serverAddress?.host ?: host.trim()
+            val serverPort = serverAddress?.port ?: port.trim().toIntOrNull()
+            val sameLogin = serverKind == initial.kind && serverHost.equals(initial.host, ignoreCase = true) &&
+                serverPort == initial.port && username.trim() == initial.username
             var error by remember { mutableStateOf(false) }
             var restart by remember { mutableStateOf(false) }
             var testing by remember { mutableStateOf(false) }
@@ -85,9 +100,18 @@ class AppProxySettingsActivity : AppCompatActivity() {
                         WireGuardProfileCard(WireGuardProfileStore.hasProfile(this@AppProxySettingsActivity))
                     } else if (kind != AppProxyKind.DIRECT) {
                         Column(Modifier.padding(horizontal = 24.dp)) {
-                            OutlinedTextField(host, { host = it; error = false }, label = { Text(androidText("서버 주소", "Server host")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(
+                                host, { host = it; error = false },
+                                label = { Text(androidText("프록시 서버 주소", "Proxy server address")) },
+                                placeholder = { Text("socks5h://proxy.example:1080") },
+                                supportingText = { Text("HTTP · HTTPS · SOCKS5 / SOCKS5H") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                                ),
+                                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            )
                             Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(port, { port = it; error = false }, label = { Text(androidText("포트", "Port")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            if (serverAddress == null) OutlinedTextField(port, { port = it; error = false }, label = { Text(androidText("포트", "Port")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(12.dp))
                             OutlinedTextField(username, { username = it; error = false },
                                 label = { Text(androidText("사용자 이름 (선택)", "User name (optional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -135,6 +159,12 @@ class AppProxySettingsActivity : AppCompatActivity() {
                     importer.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp)) }
                     if (error) Text(androidText("주소·포트와 로그인 정보를 확인해 주세요. WireGuard는 먼저 .conf를 가져와 주세요.", "Check the endpoint and credentials. Import a .conf before enabling WireGuard."), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp))
                     Button(onClick = {
+                        if (kind != AppProxyKind.DIRECT && kind != AppProxyKind.WIREGUARD_LOCAL &&
+                            "://" in host && serverAddress == null
+                        ) {
+                            error = true
+                            return@Button
+                        }
                         val route = when (kind) {
                             AppProxyKind.DIRECT -> AppProxyRoute.DIRECT
                             AppProxyKind.WIREGUARD_LOCAL -> AppProxyRoute(kind, "127.0.0.1", 9)
@@ -145,12 +175,20 @@ class AppProxySettingsActivity : AppCompatActivity() {
                                     sameLogin -> initial.password
                                     else -> ""
                                 }
-                                AppProxyRoute(kind, host.trim(), port.toIntOrNull() ?: 0, username = user, password = pass)
+                                AppProxyRoute(serverKind, serverHost, serverPort ?: 0, username = user, password = pass)
                             }
                         }
                         if (kind == AppProxyKind.WIREGUARD_LOCAL && !WireGuardProfileStore.hasProfile(this@AppProxySettingsActivity)) error = true
-                        else runCatching { route.validated(); AppProxyStore.save(this@AppProxySettingsActivity, route) }
-                            .onSuccess { restart = true }.onFailure { error = true }
+                        else runCatching {
+                            val context = this@AppProxySettingsActivity
+                            val scope = if (route.kind == AppProxyKind.DIRECT) AppProxyScope.OFF else
+                                requestedScope ?: AppProxyStore.scope(context).takeUnless { it == AppProxyScope.OFF } ?: AppProxyScope.ALL
+                            AppProxyStore.save(context, route)
+                            AppProxyStore.saveScope(context, scope)
+                            if (scope == AppProxyScope.LISTS_ONLY) {
+                                IosCustomization.setPlaybackMode(IosPlaybackMode.REGULAR_YOUTUBE_WITH_ADDONS)
+                            }
+                        }.onSuccess { restart = true }.onFailure { error = true }
                     }, modifier = Modifier.fillMaxWidth().padding(24.dp).height(56.dp)) { Text(androidText("저장하고 다시 열기", "Save and reopen")) }
                 }
             }

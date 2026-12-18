@@ -51,6 +51,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.music.laya.data.Http
 import com.music.laya.data.TrackLog
 import com.music.laya.data.innertube.InnerTubeXResolver
+import com.music.laya.data.innertube.RegularYouTube
 import com.music.laya.data.model.Song
 import com.music.laya.data.settings.AppSettings
 import com.music.laya.playback.ChunkedDataSource
@@ -358,7 +359,7 @@ object MusicVideoEngine {
         standbyJob = scope.launch {
             val stream = try {
                 cachedStream(videoId, cap) ?: withContext(Dispatchers.IO) {
-                    InnerTubeXResolver.extractVideo(videoId, cap)
+                    resolvePicture(videoId, cap)
                 }?.also { streams[videoId] = Triple(it, cap, System.currentTimeMillis()) }
             } catch (e: CancellationException) {
                 throw e
@@ -435,7 +436,7 @@ object MusicVideoEngine {
     /** The track the picture should be of: the controller's, when it is a music video. */
     private fun wanted(): Song? {
         val song = controller?.currentMediaItem?.toSong() ?: return null
-        return song.takeIf { (it.isVideo || MusicVideoChoice.watching.value == it.videoId) && it.videoId !in noPicture }
+        return song.takeIf { MusicVideoChoice.pictureWanted(it) && it.videoId !in noPicture }
     }
 
     private fun refresh() {
@@ -480,7 +481,7 @@ object MusicVideoEngine {
             val cap = capFor(videoId)
             if (videoId in noPicture || videoId == loadedId || cachedStream(videoId, cap) != null) return@launch
             val stream = runCatching {
-                withContext(Dispatchers.IO) { InnerTubeXResolver.extractVideo(videoId, cap) }
+                withContext(Dispatchers.IO) { resolvePicture(videoId, cap) }
             }.getOrNull() ?: return@launch
             if (streams[videoId] == null) streams[videoId] = Triple(stream, cap, System.currentTimeMillis())
         }
@@ -496,7 +497,7 @@ object MusicVideoEngine {
         if (videoId in noPicture) return@withContext false
         val cap = capFor(videoId)
         val stream = cachedStream(videoId, cap) ?: runCatching {
-            withContext(Dispatchers.IO) { InnerTubeXResolver.extractVideo(videoId, cap) }
+            withContext(Dispatchers.IO) { resolvePicture(videoId, cap) }
         }.getOrNull()?.also { streams[videoId] = Triple(it, cap, System.currentTimeMillis()) }
         when {
             stream == null -> false
@@ -518,6 +519,10 @@ object MusicVideoEngine {
         return stepDown[videoId]?.let { minOf(base, it) } ?: base
     }
 
+    private suspend fun resolvePicture(videoId: String, height: Int): InnerTubeXResolver.VideoStream? =
+        if (RegularYouTube.shouldResolve(videoId)) RegularYouTube.picture(videoId, height)
+        else InnerTubeXResolver.extractVideo(videoId, height)
+
     private fun load(videoId: String) {
         // The same video again — a quality change, or a step down after a failure: its last
         // frame stays up on the surface until the new rendition's first one replaces it, rather
@@ -529,7 +534,7 @@ object MusicVideoEngine {
         loadJob = scope.launch {
             val stream = try {
                 cachedStream(videoId, cap) ?: withContext(Dispatchers.IO) {
-                    InnerTubeXResolver.extractVideo(videoId, cap)
+                    resolvePicture(videoId, cap)
                 }?.also { streams[videoId] = Triple(it, cap, System.currentTimeMillis()) }
             } catch (e: CancellationException) {
                 throw e

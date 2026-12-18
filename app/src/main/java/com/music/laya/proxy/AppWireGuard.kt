@@ -37,6 +37,8 @@ object AppWireGuard {
     @Volatile private var credentials: Credentials? = null
     @Volatile private var started = false
     @Volatile private var blocked = false
+    @Volatile var endpointDnsFailed = false
+        private set
     private var failureListener: ServerSocket? = null
     private val wasInitialized = AtomicBoolean(false)
 
@@ -49,7 +51,7 @@ object AppWireGuard {
         check(wasInitialized.compareAndSet(false, true)) { "WireGuard startup is process-latched" }
         if (selection.kind != AppProxyKind.WIREGUARD_LOCAL) return Startup(selection)
         return try {
-            val profile = WireGuardProfileStore.load(context)
+            val profile = WireGuardEndpoint.resolve(WireGuardProfileStore.load(context))
             val randomBytes = ByteArray(32)
             SecureRandom().nextBytes(randomBytes)
             val password = try {
@@ -73,8 +75,9 @@ object AppWireGuard {
                 route = AppProxyRoute(AppProxyKind.WIREGUARD_LOCAL, LOCAL, port),
                 proxyAuthorization = "Basic $token",
             )
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             // No direct-network fallback. Never log native error messages or keys.
+            endpointDnsFailed = failure is WireGuardEndpoint.ResolutionFailed
             blocked = true
             blockedRoute()
         } catch (_: LinkageError) {

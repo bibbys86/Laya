@@ -114,4 +114,28 @@ class DesktopDecodeAheadTest {
         assertTrue(source.closedOn !== Thread.currentThread())
         assertNull(reader.readSamples())
     }
+
+    @Test
+    fun `reports how much is buffered, nothing while a seek is in flight, and the end`() {
+        // 44.1 kHz stereo: 88_200 samples a second, so 16 four-sample blocks are 64 samples.
+        val source = CountingSource(blocks = 1_000)
+        val reader = ahead(source, aheadSamples = 64)
+        val deadline = System.nanoTime() + 2_000_000_000L
+        while (reader.bufferedUs < 64 * 1_000_000L / 88_200 && System.nanoTime() < deadline) Thread.sleep(5)
+        assertEquals(64 * 1_000_000L / 88_200, reader.bufferedUs)
+        source.stall = CountDownLatch(1)
+        reader.seek(300_000)
+        assertEquals(0L, reader.bufferedUs)
+        source.stall!!.countDown()
+        source.stall = null
+        assertEquals(300f, reader.readSamples()!![0])
+        reader.close()
+
+        val short = ahead(CountingSource(blocks = 2))
+        val until = System.nanoTime() + 2_000_000_000L
+        while (!short.reachedEnd && System.nanoTime() < until) Thread.sleep(5)
+        assertTrue(short.reachedEnd)
+        assertTrue(short.bufferedUs > 0)
+        short.close()
+    }
 }

@@ -51,6 +51,39 @@ class TrackMatcherKoreanTest {
         assertNull(best(song("c", "Palette", "IU", "3:37"), song("yt", "Square (feat. Palette)", "IU", "3:37")))
     }
 
+    /** A Korean album's backing track carries the title, the credit and the runtime: only its mark tells it apart. */
+    @Test
+    fun aKoreanBackingTrackIsNotTheSong() {
+        val target = song("yt", "좋은 날", "아이유", "3:54")
+        for (title in listOf("좋은 날 (Inst.)", "좋은 날 (MR)", "좋은 날 (MR Ver.)", "좋은 날 (반주)", "좋은 날 (Instrumental)",
+            "좋은 날 Inst.", "좋은 날 - Inst.")) {
+            assertNull(best(song("mr", title, "아이유", "3:54"), target), title)
+        }
+        // Through the bracketed translation (the fork's alias) too.
+        assertNull(best(song("mr", "좋은 날 (Inst.)", "IU", "3:54"), song("yt", "Good day (좋은 날)", "IU", "3:54")))
+        // The vocal one still wins over its twin, whichever the catalogue lists first.
+        val ranked = TrackMatcher.ranked(
+            listOf(song("mr", "좋은 날 (Inst.)", "아이유", "3:54"), song("vocal", "좋은 날", "아이유", "3:54")),
+            TrackMatcher.targetOf(target),
+        )
+        assertEquals(listOf("vocal"), ranked.map { it.videoId })
+    }
+
+    @Test
+    fun anInstrumentalAskedForMeetsItsOtherSpellings() {
+        val target = song("yt", "좋은 날 (Inst.)", "아이유", "3:54")
+        assertNotNull(best(song("a", "좋은 날 (Instrumental)", "IU", "3:54"), target))
+        assertNotNull(best(song("b", "좋은 날 (MR)", "아이유", "3:54"), target))
+        assertNull(best(song("c", "좋은 날", "아이유", "3:54"), target))
+    }
+
+    @Test
+    fun aTitleThatStartsWithMrIsStillTheSong() {
+        assertNotNull(best(song("a", "Mr. Chu (On Stage)", "Apink", "3:24"), song("yt", "Mr. Chu (On Stage)", "에이핑크", "3:24")))
+        assertNotNull(best(song("b", "Mr. Simple", "SUPER JUNIOR", "3:58"), song("yt", "미스터 심플 (Mr. Simple)", "SUPER JUNIOR", "3:58")))
+        assertNotNull(best(song("c", "MR. CHU", "Apink", "3:24"), song("yt", "MR. CHU", "Apink", "3:24")))
+    }
+
     @Test
     fun aHangulCreditMeetsItsRomanisation() {
         assertTrue(TrackMatcher.sharesArtist("임재현", "Lim Jae Hyun"))

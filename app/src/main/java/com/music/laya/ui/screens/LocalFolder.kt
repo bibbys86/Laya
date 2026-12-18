@@ -120,6 +120,7 @@ class LocalFolder(
      * [onUpload] to act on, and the row's ⋮ carries the actions sheet instead.
      */
     val selectable: Boolean = false,
+    val deviceSongFastScroll: Boolean = false,
     val onOpenGroup: (LocalGroup) -> Unit,
     /** An album or artist held — its menu, with the rows it covers in hand. */
     val onGroupLongPress: (LocalGroup) -> Unit,
@@ -136,6 +137,9 @@ class LocalFolder(
     val onRemoveFromCache: ((List<Song>) -> Unit)? = null,
 ) : DetailFolder {
     override val selecting get() = state.selecting
+    override val showSongFastScroll get() = deviceSongFastScroll && !selecting &&
+        state.tab == LocalFolderTab.SONGS
+    override val songsInGrid: Boolean get() = viewType == LibraryViewType.GRID
 
     override fun clearSelection() = state.clear()
 
@@ -316,7 +320,10 @@ internal fun LazyListScope.localFolderItems(
     val isCurrentRow = playingRowMatcher(songs, currentSong)
     when (state.tab) {
         LocalFolderTab.SONGS -> if (grid) {
-            gridRows(songs.indices.toList(), columns, key = { "song-${songs[it].videoId}-$it" }) { index ->
+            gridRows(
+                songs.indices.toList(), columns, key = { "song-${songs[it].videoId}-$it" },
+                endInset = if (folder.showSongFastScroll && songs.size > columns) 8.dp else 0.dp,
+            ) { index ->
                 val song = songs[index]
                 SongGridCard(
                     song = song,
@@ -332,6 +339,7 @@ internal fun LazyListScope.localFolderItems(
             itemsIndexed(songs, key = { index, song -> "song-${song.videoId}-$index" }) { index, song ->
                 SongRow(
                     song = song,
+                    modifier = if (folder.showSongFastScroll && songs.size > 1) Modifier.padding(end = 24.dp) else Modifier,
                     selected = song.videoId in state.selectedIds,
                     isCurrent = isCurrentRow(song),
                     isPlaying = isCurrentRow(song) && isPlaying,
@@ -398,6 +406,7 @@ private fun <T> LazyListScope.gridRows(
     items: List<T>,
     columns: Int,
     key: (T) -> Any,
+    endInset: androidx.compose.ui.unit.Dp = 0.dp,
     card: @Composable (T) -> Unit,
 ) {
     val rows = items.chunked(columns.coerceAtLeast(1))
@@ -405,8 +414,7 @@ private fun <T> LazyListScope.gridRows(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = PAGE_GUTTER)
-                .padding(bottom = 16.dp),
+                .padding(start = PAGE_GUTTER, end = PAGE_GUTTER + endInset, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
         ) {
             rows[row].forEach { entry -> Box(Modifier.weight(1f)) { card(entry) } }

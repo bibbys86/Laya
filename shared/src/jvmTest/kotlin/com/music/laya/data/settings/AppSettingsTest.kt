@@ -22,4 +22,17 @@ class AppSettingsTest {
         assertEquals(7, AppSettings.crossfadeSeconds.value)
         assertEquals("http://nas", AppSettings.webdavUrl.value)
     }
+
+    /** On unless switched off, and the off survives a restart. */
+    @Test
+    fun updateNoticesDefaultOnAndPersistOff() {
+        val store = MapSettings()
+        AppSettings.init(store, AppSettingsHost())
+        assertEquals(true, AppSettings.updateNotices.value)
+
+        AppSettings.setUpdateNotices(false)
+        assertEquals(false, store.getBoolean("update_notices", true))
+        AppSettings.init(store, AppSettingsHost())
+        assertEquals(false, AppSettings.updateNotices.value)
+    }
 }

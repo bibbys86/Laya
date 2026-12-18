@@ -14,8 +14,6 @@ import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
-import platform.Foundation.NSFileSize
-import platform.Foundation.NSNumber
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURLCache
@@ -38,14 +36,11 @@ object IosCacheCleaner {
 
     private const val STREAM_FOLDER = "laya-stream"
     private const val RECENT_SECONDS = 10 * 60.0
-    private const val DAY_MS = 24 * 60 * 60 * 1000L
+    private var checkedAtLaunch = false
 
     private val fm get() = NSFileManager.defaultManager
     private fun caches(): String? = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).firstOrNull() as? String
     private fun roots(): List<String> = listOfNotNull(caches(), NSTemporaryDirectory().trimEnd('/'))
-
-    /** What Caches and tmp hold now, in bytes. */
-    suspend fun sizeBytes(): Long = withContext(Dispatchers.IO) { roots().sumOf(::folderSize) }
 
     suspend fun clear() {
         val images = SingletonImageLoader.get(PlatformContext.INSTANCE)
@@ -70,29 +65,16 @@ object IosCacheCleaner {
         IosCustomization.cacheClearedAtMs = currentTimeMillis()
     }
 
-    /** At launch: clears when the chosen number of days has gone by since the last clear. */
     fun clearIfDue() {
-        val days = IosCustomization.cacheAutoClearDays.value
-        val last = IosCustomization.cacheClearedAtMs
-        val now = currentTimeMillis()
-        // The first launch with the setting on starts the clock rather than clearing at once.
-        if (last == 0L) { IosCustomization.cacheClearedAtMs = now; return }
-        if (days == 0 || now - last < days * DAY_MS) return
-        MainScope().launch { runCatching { clear() } }
+        if (checkedAtLaunch) return
+        checkedAtLaunch = true
+        if (IosCustomization.shouldClearCacheAtLaunch(currentTimeMillis())) {
+            MainScope().launch { runCatching { clear() } }
+        }
     }
 
     private fun recentlyChanged(path: String): Boolean {
         val changed = fm.attributesOfItemAtPath(path, null)?.get(NSFileModificationDate) as? NSDate ?: return false
         return -changed.timeIntervalSinceNow < RECENT_SECONDS
-    }
-
-    private fun folderSize(root: String): Long {
-        val walk = fm.enumeratorAtPath(root) ?: return 0L
-        var total = 0L
-        while (true) {
-            val name = walk.nextObject() as? String ?: break
-            total += (fm.attributesOfItemAtPath("$root/$name", null)?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
-        }
-        return total
     }
 }
