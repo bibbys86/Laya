@@ -117,6 +117,8 @@ class DesktopPlaybackEngine(
 
     private var resolveJob: Job? = null
     private var upgradeJob: Job? = null
+    /** A better copy filling ahead of the playhead before it is handed over; see [swapStream]. */
+    private var seamlessSwapJob: Job? = null
     private var nextResolveJob: Job? = null
 
     @Volatile private var playbackSpeed = 1f
@@ -220,6 +222,11 @@ class DesktopPlaybackEngine(
         class Start(val track: Track, val playWhenReady: Boolean) : Command
         /** Replaces only the playing deck; a quality upgrade must not discard the prepared next deck. */
         class ReplaceCurrent(val track: Track, val playWhenReady: Boolean) : Command
+        /**
+         * A better copy of the playing track, already buffered from [atUs]: handed over without a
+         * break once what is written reaches that point; see [DesktopSeamlessSwap].
+         */
+        class SwapAt(val track: Track, val atUs: Long) : Command
         class Upcoming(val track: Track) : Command
         /** A better copy of the incoming track, found after it was opened; see [upgradeIncoming]. */
         class ReplaceUpcoming(val track: Track) : Command
@@ -270,6 +277,7 @@ class DesktopPlaybackEngine(
         resolveJob?.cancel()
         nextResolveJob?.cancel()
         upgradeJob?.cancel()
+        seamlessSwapJob?.cancel()
         commands += Command.Flush
         searchingBetterFor = null
         incomingSearchingFor = null
@@ -330,6 +338,10 @@ class DesktopPlaybackEngine(
                     outputFormat = decoder.outputFormat,
                     durationUs = decoder.durationUs,
                     measuredFormat = decoder.measuredFormat,
+                    aheadSamples = DesktopDecodeAhead.aheadSamplesFor(
+                        decoder.outputFormat,
+                        lossless = (decoder.measuredFormat ?: stream.format).isLossless,
+                    ),
                     name = "Laya-Decode ${song.title.take(24)}",
                 )
                 Track(song, ahead, stream, startAtMs * 1_000).also(::bindKaraoke)
@@ -402,12 +414,23 @@ class DesktopPlaybackEngine(
             "upgrading '${song.title}' to ${better.format.summary.ifBlank { "another rendition" }}" +
                 " from ${DesktopMusicSources.sourceNameFor(better)}",
         )
-        swapStream(song, better, current.positionMs)
+        swapStream(song, better, current.positionMs, seamless = true)
         return true
     }
 
-    /** Re-opens the current track on a different stream, carrying the playhead over. */
-    private fun swapStream(song: Song, stream: DesktopStream, positionMs: Long) {
+    /**
+     * Re-opens the current track on a different stream, carrying the playhead over.
+     *
+     * [seamless] is the automatic upgrade: the copy is filled ahead of the playhead and handed over
+     * without a break (see [DesktopSeamlessSwap]). Without it — a re-open the listener asked for —
+     * the copy replaces the playing one as soon as it opens.
+     */
+    private fun swapStream(song: Song, stream: DesktopStream, positionMs: Long, seamless: Boolean = false) {
+        if (seamless) {
+            seamlessSwapJob?.cancel()
+            seamlessSwapJob = scope.launch { seamlessSwap(song, stream, positionMs) }
+            return
+        }
         scope.launch {
             openTrack(song, stream, positionMs).fold(
                 onSuccess = { track ->
@@ -439,6 +462,92 @@ class DesktopPlaybackEngine(
         }
     }
 
+    /**
+     * The automatic upgrade, handed over without a break.
+     *
+     * Opens [stream] [DesktopSeamlessSwap.FIRST_LEAD_MS] ahead of where [song] is, lets its
+     * read-ahead fill while the copy already playing carries on, and books the cut at that point
+     * once enough is in hand. A target the playhead overtakes first is re-aimed further ahead, a
+     * few times; a copy that never fills is dropped and the listener keeps what was playing — a
+     * missed upgrade is a quieter failure than a broken song, as on the phone.
+     */
+    private suspend fun seamlessSwap(song: Song, stream: DesktopStream, positionMs: Long) {
+        val source = DesktopMusicSources.sourceNameFor(stream)
+        var targetMs = positionMs + DesktopSeamlessSwap.FIRST_LEAD_MS
+        // Not cancellable while it opens: a cancel then would lose the decoder it opened.
+        val opened = withContext(kotlinx.coroutines.NonCancellable) { openTrack(song, stream, targetMs) }
+        val track = opened.getOrElse { failure ->
+            DesktopTrackLog.log("could not open the copy of '${song.title}' from $source: ${failure.message}")
+            return
+        }
+        var handedOver = false
+        try {
+            val began = System.nanoTime()
+            var aimedAt = began
+            var attempts = 1
+            while (true) {
+                delay(DesktopSeamlessSwap.POLL_MS)
+                val state = _state.value
+                if (state.song?.videoId != song.videoId) return
+                val liveMs = livePositionMs(state)
+                val verdict = DesktopSeamlessSwap.verdict(
+                    liveMs = liveMs,
+                    targetMs = targetMs,
+                    bufferedUs = track.decoder.bufferedUs,
+                    reachedEnd = track.decoder.reachedEnd,
+                    durationMs = state.durationMs,
+                )
+                when (verdict) {
+                    DesktopSeamlessSwap.Verdict.READY -> {
+                        DesktopTrackLog.log(
+                            "upgrade for '${song.title}' buffered ${track.decoder.bufferedUs / 1_000}ms ahead; " +
+                                "handing over at ${targetMs}ms (playhead ${liveMs}ms, " +
+                                "${(System.nanoTime() - began) / 1_000_000}ms after it opened)",
+                        )
+                        commands += Command.SwapAt(track, targetMs * 1_000)
+                        handedOver = true
+                        return
+                    }
+                    DesktopSeamlessSwap.Verdict.TOO_NEAR_END -> {
+                        DesktopTrackLog.log("upgrade for '${song.title}' dropped: too little of the track left to hand over")
+                        return
+                    }
+                    DesktopSeamlessSwap.Verdict.LATE -> {
+                        if (attempts >= DesktopSeamlessSwap.ATTEMPTS) {
+                            DesktopTrackLog.log(
+                                "upgrade for '${song.title}' dropped: $source could not stay ahead of the playhead",
+                            )
+                            return
+                        }
+                        attempts++
+                        val lead = DesktopSeamlessSwap.nextLead((System.nanoTime() - aimedAt) / 1_000_000)
+                        targetMs = liveMs + lead
+                        DesktopTrackLog.log("upgrade for '${song.title}' not filled in time; re-aiming at ${targetMs}ms")
+                        track.decoder.seek(targetMs * 1_000)
+                        track.startUs = targetMs * 1_000
+                        track.seekKaraoke(track.startUs)
+                        aimedAt = System.nanoTime()
+                    }
+                    DesktopSeamlessSwap.Verdict.WAIT -> {
+                        if ((System.nanoTime() - began) / 1_000_000 > DesktopSeamlessSwap.MAX_WAIT_MS) {
+                            DesktopTrackLog.log("upgrade for '${song.title}' dropped: $source never filled")
+                            return
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (!handedOver) track.decoder.close()
+        }
+    }
+
+    /** Where the listener is now, carried on from the last reading at the speed it plays at. */
+    private fun livePositionMs(state: DesktopPlaybackState): Long {
+        if (!state.isPlaying || state.positionSampledAtNanos == 0L) return state.positionMs
+        val sinceMs = (System.nanoTime() - state.positionSampledAtNanos) / 1_000_000
+        return state.positionMs + (sinceMs * playbackSpeed).toLong()
+    }
+
     /** Whether [swapVersion] is finding and opening the other cut. */
     val versionSwitching = MutableStateFlow(false)
 
@@ -454,6 +563,7 @@ class DesktopPlaybackEngine(
         val from = _state.value.song ?: return onDone(false)
         if (target.videoId == from.videoId || versionSwitching.value) return onDone(false)
         upgradeJob?.cancel()
+        seamlessSwapJob?.cancel()
         versionSwitching.value = true
         // Kept for the way back: the copy this version is playing — the FLAC or AAC a source
         // upgraded it to, not just YouTube's — so switching back opens it again rather than
@@ -501,6 +611,7 @@ class DesktopPlaybackEngine(
         val song = current.song ?: return
         if (forceSourceRefresh) DesktopAddonSource.clearCompletedTrackCalls()
         upgradeJob?.cancel()
+        seamlessSwapJob?.cancel()
         DesktopTrackLog.log(
             "re-opening '${song.title}' — pinned to the original: " +
                 "${DesktopOriginalVersion.isPinned(song.videoId)}",
@@ -911,6 +1022,14 @@ class DesktopPlaybackEngine(
      */
     private var framesWritten = 0L
 
+    /** A better copy of the playing track waiting for its hand-over point; see [Command.SwapAt]. */
+    private var pendingSwap: Command.SwapAt? = null
+
+    /** The copy being crossfaded in under the playing one, over [swapFadeTotal] frames. */
+    private var swapIncoming: Track? = null
+    private var swapFadeDone = 0
+    private var swapFadeTotal = 0
+
     /**
      * Whether the player has already moved to the incoming song. Set halfway through a blend,
      * matching Android: the outgoing song stays on screen while it is the louder of the two, and
@@ -949,6 +1068,7 @@ class DesktopPlaybackEngine(
         }
         sink.resume()
 
+        maybeBeginSwap(track)
         val block = readCurrent(track)
         val count = currentReadCount
         if (block == null) {
@@ -968,6 +1088,7 @@ class DesktopPlaybackEngine(
         }
         if (count == 0) return
 
+        mixSwap(block, count)
         val (blended, blendedCount) = blend(track, block, count)
         val quiet = silence?.also { it.enabled = skipSilenceEnabled }
         val skippedBefore = quiet?.skippedFrames ?: 0L
@@ -1255,6 +1376,7 @@ class DesktopPlaybackEngine(
 
     /** End of a track. */
     private fun finishTrack(track: Track) {
+        dropSwap()
         if (upcoming != null) {
             promoteUpcoming()
             return
@@ -1271,6 +1393,7 @@ class DesktopPlaybackEngine(
 
     private fun promoteUpcoming() {
         val incoming = upcoming ?: return
+        dropSwap()
         val plan = activePlan
         activePlan = null
         transitionEcho = null
@@ -1423,6 +1546,10 @@ class DesktopPlaybackEngine(
             when (val command = commands.poll() ?: return) {
                 is Command.Start -> startTrack(command.track, command.playWhenReady)
                 is Command.ReplaceCurrent -> replaceCurrent(command.track, command.playWhenReady)
+                is Command.SwapAt -> {
+                    dropSwap()
+                    pendingSwap = command
+                }
                 is Command.Upcoming -> {
                     upcoming?.decoder?.close()
                     upcoming = command.track
@@ -1457,6 +1584,7 @@ class DesktopPlaybackEngine(
                     if (wasBlending) endBlend()
                 }
                 Command.Flush -> {
+                    dropSwap()
                     current?.decoder?.close()
                     current = null
                     upcoming?.decoder?.close()
@@ -1502,6 +1630,90 @@ class DesktopPlaybackEngine(
     }
 
     /**
+     * Starts the crossfade into a [pendingSwap] once what has been written of [track] reaches the
+     * point the better copy was buffered from. Audio thread.
+     */
+    private fun maybeBeginSwap(track: Track) {
+        val swap = pendingSwap ?: return
+        if (swapIncoming != null) return
+        if (swap.track.song.videoId != track.song.videoId || fadeRemaining > 0 || displaySwitched) {
+            DesktopTrackLog.log("upgrade for '${swap.track.song.title}' dropped: playback moved on before its hand-over")
+            dropSwap()
+            return
+        }
+        val writtenUs = playhead.peek(framesWritten)
+        if (writtenUs < swap.atUs) return
+        pendingSwap = null
+        val channels = sink.format.channels.coerceAtLeast(1)
+        // The block that crossed the point ran past it; start the new copy that far in, too.
+        val trim = DesktopSeamlessSwap.overshootSamples(writtenUs - swap.atUs, sink.format.sampleRate, channels)
+        if (trim > 0) readIncoming(swap.track, trim)
+        swapIncoming = swap.track
+        swapFadeDone = 0
+        swapFadeTotal = DesktopSeamlessSwap.fadeFrames(sink.format.sampleRate)
+        DesktopTrackLog.log(
+            "handing '${track.song.title}' over to ${swap.track.stream.format.summary.ifBlank { "the better copy" }} " +
+                "at ${writtenUs / 1_000}ms: ${DesktopSeamlessSwap.FADE_MS}ms crossfade, " +
+                "${swap.track.decoder.bufferedUs / 1_000}ms buffered, line kept at ${sink.format.sampleRate} Hz",
+        )
+    }
+
+    /** Mixes the copy taking over into [block] while the crossfade runs. Audio thread. */
+    private fun mixSwap(block: FloatArray, count: Int) {
+        val incoming = swapIncoming ?: return
+        val channels = sink.format.channels.coerceAtLeast(1)
+        val other = readIncoming(incoming, count)
+        DesktopSeamlessSwap.crossfade(
+            outgoing = block,
+            count = count,
+            incoming = other,
+            incomingCount = if (other == null) 0 else incomingReadCount,
+            channels = channels,
+            doneFrames = swapFadeDone,
+            totalFrames = swapFadeTotal,
+        )
+        swapFadeDone += count / channels
+        if (swapFadeDone >= swapFadeTotal) finishSwap()
+    }
+
+    /**
+     * The better copy is the playing track from here. The line, the processors and the playhead
+     * all carry straight on — the position is the same song's — so nothing is flushed or reset;
+     * a copy at another rate is brought to the line's by its converter, as an Automix handoff is.
+     */
+    private fun finishSwap() {
+        val incoming = swapIncoming ?: return
+        swapIncoming = null
+        val outgoing = current
+        current = incoming
+        if (outgoing !== incoming) outgoing?.decoder?.close()
+        publishTrack(incoming, isPlaying = !paused, positionUs = playhead.peek(sink.framesPlayed()))
+    }
+
+    /** A seek lands on the better copy rather than on the one it was about to replace. */
+    private fun adoptSwapForSeek() {
+        val waiting = swapIncoming ?: pendingSwap?.track ?: return
+        pendingSwap = null
+        swapIncoming = null
+        val playing = current
+        if (playing == null || playing.song.videoId != waiting.song.videoId || fadeRemaining > 0 || displaySwitched) {
+            waiting.decoder.close()
+            return
+        }
+        playing.decoder.close()
+        current = waiting
+        publishTrack(waiting, isPlaying = !paused)
+    }
+
+    /** Lets go of a better copy that will not be handed over after all. */
+    private fun dropSwap() {
+        pendingSwap?.track?.decoder?.close()
+        pendingSwap = null
+        swapIncoming?.decoder?.close()
+        swapIncoming = null
+    }
+
+    /**
      * Installs a better rendition without treating it as a new queue item.
      *
      * The old full [Command.Flush] path also closed [upcoming]. Analysis is keyed by song id, so
@@ -1532,6 +1744,7 @@ class DesktopPlaybackEngine(
     }
 
     private fun startTrack(track: Track, playWhenReady: Boolean) {
+        dropSwap()
         // Never the one being started: a restart of the current track would otherwise close the
         // decoder it is about to read from.
         if (current !== track) current?.decoder?.close()
@@ -1635,6 +1848,8 @@ class DesktopPlaybackEngine(
         // Past the midpoint the listener is looking at — and seeking in — the incoming song, so
         // the blend is finished on the spot and the seek lands on that one.
         if (displaySwitched && upcoming != null) promoteUpcoming()
+        // A seek is a cut anyway: a better copy waiting to take over takes over here.
+        adoptSwapForSeek()
         val track = current ?: return
         val landed = track.decoder.seek(millis * 1_000)
         track.seekKaraoke(millis * 1_000)
@@ -1986,6 +2201,7 @@ class DesktopPlaybackEngine(
     }
 
     private fun closeEverything() {
+        dropSwap()
         current?.decoder?.close()
         upcoming?.decoder?.close()
         current = null

@@ -87,6 +87,20 @@ internal class DesktopDecodeAhead(
         block
     }
 
+    /**
+     * How much decoded audio is waiting for the audio thread, in microseconds of the track. Zero
+     * while a seek is still being carried out: nothing from the new position is in hand yet.
+     */
+    val bufferedUs: Long
+        get() = lock.withLock {
+            val perSecond = outputFormat.sampleRate.toLong() * outputFormat.channels.coerceAtLeast(1)
+            if (pendingSeekUs != null || perSecond <= 0) 0L else queuedSamples * 1_000_000L / perSecond
+        }
+
+    /** Whether the decoder has reached the end of the track, so nothing more will be buffered. */
+    val reachedEnd: Boolean
+        get() = lock.withLock { ended && pendingSeekUs == null }
+
     /** Moves to [micros]; whatever was decoded ahead of the old position is thrown away. */
     fun seek(micros: Long): Boolean {
         lock.withLock {
@@ -162,9 +176,29 @@ internal class DesktopDecodeAhead(
         }
     }
 
-    private companion object {
+    internal companion object {
         /** Long enough to ride out a slow range request or a reconnect. */
         const val AHEAD_SECONDS = 8
+
+        /**
+         * Lossless arrives at five to ten times YouTube's bitrate, through FFmpeg's own HTTP client
+         * rather than windowed reads, and an addon host often serves the first minute of a file
+         * barely faster than real time. Eight seconds ran dry there in bursts of 60-500ms — heard
+         * as dropouts and crackle — where the phone, buffering minutes ahead, played straight
+         * through. Thirty seconds, capped in memory so a 192 kHz file does not take 46 MB a deck.
+         */
+        const val LOSSLESS_AHEAD_SECONDS = 30
+        const val LOSSLESS_AHEAD_MAX_SAMPLES = 4 * 1024 * 1024
+
+        /** How far ahead to decode [format]: deeper for lossless, never shallower than the default. */
+        fun aheadSamplesFor(format: DesktopPcmFormat, lossless: Boolean): Int {
+            val perSecond = format.sampleRate.coerceAtLeast(1) * format.channels.coerceAtLeast(1)
+            val default = perSecond * AHEAD_SECONDS
+            if (!lossless) return default
+            return minOf(perSecond.toLong() * LOSSLESS_AHEAD_SECONDS, LOSSLESS_AHEAD_MAX_SAMPLES.toLong())
+                .toInt()
+                .coerceAtLeast(default)
+        }
 
         /** Waits shorter than this are ordinary scheduling, not a network stall worth logging. */
         const val STARVED_LOG_MS = 20L
