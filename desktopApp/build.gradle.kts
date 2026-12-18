@@ -693,6 +693,8 @@ compose.desktop {
         mainClass = composeMainClass
         jvmArgs("-Xmx512m")
         jvmArgs("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=20000", "-XX:G1PeriodicGCSystemLoadThreshold=0")
+        // Without these G1 keeps most of -Xmx committed after use: measured idle 796 MB → 659 MB on macOS.
+        jvmArgs("-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=25")
         jvmArgs("-Dlaya.version=$appVersion")
         // App-local WireGuard's loopback proxy takes Basic auth on CONNECT; the JDK refuses that by
         // default. Set here as well as in DesktopWireGuard, before any class reads it.
