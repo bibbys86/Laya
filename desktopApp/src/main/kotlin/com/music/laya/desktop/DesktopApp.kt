@@ -569,6 +569,8 @@ fun LayaDesktopApp() {
     // Anything it can't update in place falls back to the open-the-installer prompt.
     var readyUpdate by remember { mutableStateOf<DesktopUpdater.Ready?>(null) }
     LaunchedEffect(Unit) {
+        // Settings → Update notices off: GitHub is not asked (no popup, no background download).
+        if (!DesktopUpdater.notices.value) return@LaunchedEffect
         val update = DesktopUpdateChecker.check() ?: return@LaunchedEffect
         val ready = if (DesktopUpdater.automatic.value) DesktopUpdater.download(update) else null
         if (ready != null) readyUpdate = ready else availableUpdate = update
@@ -7511,16 +7513,28 @@ private fun DesktopSettingsScreen(
                             onCloseToTrayChange,
                         )
                     }
-                    val automaticUpdates by DesktopUpdater.automatic.collectAsState()
+                    val updateNotices by DesktopUpdater.notices.collectAsState()
                     SettingsToggle(
-                        DesktopStrings["d_automatic_updates", "Automatic updates"],
+                        DesktopStrings["d_update_notices", "Update notices"],
                         DesktopStrings[
-                            "d_automatic_updates_subtitle",
-                            "Download new versions in the background and install them on restart",
+                            "d_update_notices_subtitle",
+                            "Check GitHub for a new version when Laya starts. Off: no popup and no download",
                         ],
-                        automaticUpdates,
-                        DesktopUpdater::setAutomatic,
+                        updateNotices,
+                        DesktopUpdater::setNotices,
                     )
+                    if (updateNotices) {
+                        val automaticUpdates by DesktopUpdater.automatic.collectAsState()
+                        SettingsToggle(
+                            DesktopStrings["d_automatic_updates", "Automatic updates"],
+                            DesktopStrings[
+                                "d_automatic_updates_subtitle",
+                                "Download new versions in the background and install them on restart",
+                            ],
+                            automaticUpdates,
+                            DesktopUpdater::setAutomatic,
+                        )
+                    }
                     val preferMusicOnly by DesktopAppearanceSettings.preferMusicOnly.collectAsState()
                     SettingsToggle(
                         DesktopStrings["prefer_music_only", "Prefer music-only version"],
