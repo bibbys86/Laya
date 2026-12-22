@@ -21,10 +21,11 @@ concurrency:
 jobs:
   ipa:
     name: Build IPA
-    # The standard macOS 26 image, as 04pril's release.yml builds its IPA; the .icon app icons need Xcode 26+.
-    # Was xcode-27, whose small pool often left the job unassigned until GitHub cancelled it after 15 min.
+    # macOS 26 on Intel (x64), Xcode 26.6; the .icon app icons need Xcode 26+. The arm64 pools (xcode-27, then
+    # macos-26) left the job unassigned until GitHub cancelled it after 15 min ("capacity constraints ... macOS
+    # arm64"). Everything here cross-compiles for the phone, so the host's CPU does not matter, only its speed.
     # iOS 27-only paths (EqualizerTap's track-mix tap) are looked up at run time, so the iOS 26 SDK builds them.
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 240
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -50,7 +51,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-${{ runner.os }}-${{ hashFiles('build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
 
       # Before Xcode: the link force_loads this archive, and on a clean checkout Xcode checks the
       # input before its own script phase has made it. The phase rebuilds it (same inputs).
