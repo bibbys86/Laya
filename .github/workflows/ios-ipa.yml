@@ -21,11 +21,13 @@ concurrency:
 jobs:
   ipa:
     name: Build IPA
-    # The Xcode 27 image bibbys86/BitChord-iOS's IPA builds on; the .icon app icons need Xcode 26+.
-    runs-on: xcode-27
+    # The standard macOS 26 image, as 04pril's release.yml builds its IPA; the .icon app icons need Xcode 26+.
+    # Was xcode-27, whose small pool often left the job unassigned until GitHub cancelled it after 15 min.
+    # iOS 27-only paths (EqualizerTap's track-mix tap) are looked up at run time, so the iOS 26 SDK builds them.
+    runs-on: macos-26
     timeout-minutes: 240
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
