@@ -26,7 +26,7 @@ import kotlinx.serialization.json.longOrNull
  * It sits after InnerTubeX and before NewPipe (see [StreamResolver]): it is asked only when the
  * ordinary walk found nothing, so ordinary tracks keep the path they had.
  */
-internal object IosProducerFallback {
+object IosProducerFallback {
     const val CLIENT_NAME = "IOS_PRODUCER"
     const val CLIENT_VERSION = "0.147.945"
     const val USER_AGENT =

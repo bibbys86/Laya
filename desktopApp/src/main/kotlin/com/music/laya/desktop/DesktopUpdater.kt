@@ -42,6 +42,19 @@ internal object DesktopUpdater {
         _automatic.value = value
     }
 
+    private val _notices = MutableStateFlow(persistence.boolean(KEY_NOTICES, true))
+
+    /**
+     * Fork (bibbys-ios): Settings → Update notices. Off, the launch-time GitHub release check is not made at all, so
+     * there is no popup and no background download: the release it checks is upstream's, which is not this build.
+     */
+    val notices: StateFlow<Boolean> = _notices.asStateFlow()
+
+    fun setNotices(value: Boolean) {
+        persistence.saveBoolean(KEY_NOTICES, value)
+        _notices.value = value
+    }
+
     /** A verified download, ready to install. */
     class Ready(val version: String, val notes: String?, internal val file: File, internal val target: Target)
 
@@ -194,6 +207,8 @@ internal object DesktopUpdater {
         .build()
 
     private const val KEY_AUTOMATIC = "auto_update"
+
+    private const val KEY_NOTICES = "desktop_update_notices"
     private const val SUMS_ASSET = "SHA256SUMS"
 
     /** Args: pid, msi, launcher. Per-user MSI, so no elevation; same upgrade code, so it upgrades. */

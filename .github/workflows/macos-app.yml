@@ -1,0 +1,129 @@
+# Fork (bibbys86): the macOS arm64 DMG with the fork's desktop changes (app-local WireGuard, menu-bar icon,
+# two-ahead search, ...), built on every push to bibbys-ios (and merge/** before a merge lands), like
+# ios-ipa.yml and android-apk.yml. Replaces the DMG built by hand on the work Mac.
+#
+# Kept as the hand-built DMGs were:
+#  - JDK Temurin 21.0.13.1+2, the runtime the installed app bundles (the tray fix reaches into the JDK's own
+#    view, so another 21.x is not assumed to behave the same). Gradle's toolchain only pins major 21 and would
+#    take the runner's preinstalled 21.x otherwise, so auto-detection is off and only this JDK is offered.
+#  - All four native dylibs. Their tasks skip silently without Go/cmake, which would ship a DMG without
+#    WireGuard; the build fails instead.
+#  - Ad-hoc signature, bundle id com.music.laya: installs over the current app with its settings; first open
+#    needs 시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기.
+# Optional secrets, only if a build should carry them: LASTFM_API_KEY, LASTFM_SECRET, LISTEN_TOGETHER_SERVER,
+# SIGNATURE_API_URL, MODULE_INDEX_URL. (The 1.9.7 DMG had none.)
+name: macOS DMG (bibbys)
+
+on:
+  push:
+    branches: [bibbys-ios, 'merge/**']
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    name: Build DMG
+    # macOS 27 on Apple silicon, the same image the IPA builds on and the macOS Mark runs.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      JDK_RELEASE: jdk-21.0.13.1+2
+      JDK_URL: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz
+      JDK_SHA256: 48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK ${{ env.JDK_RELEASE }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jdk.tar.gz" "$JDK_URL"
+          echo "$JDK_SHA256  $RUNNER_TEMP/jdk.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/jdk"
+          tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$RUNNER_TEMP/jdk"
+          home="$RUNNER_TEMP/jdk/$JDK_RELEASE/Contents/Home"
+          "$home/bin/java" -version
+          echo "JAVA_HOME=$home" >> "$GITHUB_ENV"
+          echo "$home/bin" >> "$GITHUB_PATH"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: WireGuard/go.mod
+          cache-dependency-path: WireGuard/go.sum
+
+      - name: cmake
+        run: command -v cmake >/dev/null || brew install cmake; cmake --version | head -1
+
+      - name: Write local.properties
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LISTEN_TOGETHER_SERVER: ${{ secrets.LISTEN_TOGETHER_SERVER }}
+          SIGNATURE_API_URL: ${{ secrets.SIGNATURE_API_URL }}
+          MODULE_INDEX_URL: ${{ secrets.MODULE_INDEX_URL }}
+          LOSSLESS_USER_AGENT: ${{ vars.LOSSLESS_USER_AGENT }}
+        run: |
+          : > local.properties
+          for name in LASTFM_API_KEY LASTFM_SECRET LISTEN_TOGETHER_SERVER SIGNATURE_API_URL MODULE_INDEX_URL LOSSLESS_USER_AGENT; do
+            if [ -n "${!name}" ]; then echo "$name=${!name}" >> local.properties; fi
+          done
+
+      - name: Work out the version
+        id: version
+        run: |
+          version=$(sed -n 's/^extra\["layaVersionName"\] = "\(.*\)"/\1/p' build.gradle.kts)
+          beta=$(sed -n 's/^extra\["layaBetaSuffix"\] = "\(.*\)"/\1/p' build.gradle.kts)
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "name=Laya-${version}${beta:+-$beta}-bibbys-macOS-arm64-${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - run: chmod +x gradlew
+
+      - name: Tests
+        run: >-
+          ./gradlew :desktopApp:test -Playa.version=${{ steps.version.outputs.value }}
+          -Porg.gradle.java.installations.auto-detect=false -Porg.gradle.java.installations.auto-download=false
+          -Porg.gradle.java.installations.paths="$JAVA_HOME"
+
+      - name: Build DMG
+        run: >-
+          ./gradlew :desktopApp:packageDmg -Playa.version=${{ steps.version.outputs.value }}
+          -Porg.gradle.java.installations.auto-detect=false -Porg.gradle.java.installations.auto-download=false
+          -Porg.gradle.java.installations.paths="$JAVA_HOME"
+
+      # What the hand-built DMG was checked for: the five dylibs inside the app jar, and the bundled runtime.
+      - name: Check the DMG
+        run: |
+          dmg=$(ls desktopApp/build/compose/binaries/main/dmg/*.dmg)
+          mnt=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
+          app="$mnt/Laya.app"
+          jar=$(ls "$app"/Contents/app/desktopApp-*.jar)
+          unzip -l "$jar" | grep 'native/.*\.dylib' | tee dylibs.txt
+          runtime=$(grep '^JAVA_VERSION=' "$app/Contents/runtime/Contents/Home/release")
+          echo "$runtime"
+          missing=""
+          for lib in libytmuwg liblaya_analysis liblaya_speech liblaya_notify liblaya_nowplaying; do
+            grep -q "native/$lib.dylib" dylibs.txt || missing="$missing $lib"
+          done
+          hdiutil detach "$mnt" >/dev/null
+          {
+            echo "### ${{ steps.version.outputs.name }}"
+            echo '```'
+            cat dylibs.txt
+            echo "$runtime"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$missing" ]; then echo "::error::The DMG lacks:$missing"; exit 1; fi
+          [ "$runtime" = 'JAVA_VERSION="21.0.13.1"' ] || { echo "::error::Bundled runtime is $runtime, not 21.0.13.1"; exit 1; }
+          mkdir out && cp "$dmg" "out/${{ steps.version.outputs.name }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: out/*.dmg
+          if-no-files-found: error
+          compression-level: 0

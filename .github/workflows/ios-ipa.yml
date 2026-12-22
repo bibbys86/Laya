@@ -4,7 +4,9 @@ name: iOS IPA
 # docs/IOS-CUSTOMIZATION.md builds it by hand: iosApp/scripts/make-ipa.sh.
 on:
   push:
-    branches: [bibbys-ios]
+    # merge/**: an upstream merge is built on its own branch before bibbys-ios moves to it
+    # (workflow_dispatch only runs workflows the default branch has, and main has none of this).
+    branches: [bibbys-ios, 'merge/**']
     paths-ignore:
       - '**.md'
   workflow_dispatch:
@@ -19,11 +21,14 @@ concurrency:
 jobs:
   ipa:
     name: Build IPA
-    # The Xcode 27 image bibbys86/BitChord-iOS's IPA builds on; the .icon app icons need Xcode 26+.
-    runs-on: xcode-27
+    # macOS 26 on Intel (x64), Xcode 26.6; the .icon app icons need Xcode 26+. The arm64 pools (xcode-27, then
+    # macos-26) left the job unassigned until GitHub cancelled it after 15 min ("capacity constraints ... macOS
+    # arm64"). Everything here cross-compiles for the phone, so the host's CPU does not matter, only its speed.
+    # iOS 27-only paths (EqualizerTap's track-mix tap) are looked up at run time, so the iOS 26 SDK builds them.
+    runs-on: macos-26-intel
     timeout-minutes: 240
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +51,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-${{ runner.os }}-${{ hashFiles('build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
 
       # Before Xcode: the link force_loads this archive, and on a clean checkout Xcode checks the
       # input before its own script phase has made it. The phase rebuilds it (same inputs).

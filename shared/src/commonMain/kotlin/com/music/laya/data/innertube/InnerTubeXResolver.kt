@@ -75,6 +75,7 @@ object InnerTubeXResolver {
 
     private var prefs: ConfigStore? = null
     private var poTokens: TokenProvider? = null
+    @Volatile private var uploadExtractor: InnerTubeExtractor? = null
     private var playerDir: Path? = null
     private val fs get() = FileSystem.SYSTEM
     private var warmup: Job? = null
@@ -84,10 +85,17 @@ object InnerTubeXResolver {
      * @param poTokenProvider the platform's BotGuard minter — the phone's
      *   WebView one. Null where there is none, which leaves the clients that
      *   need a PoToken out of the catalog.
+     * @param uploadPoTokenProvider optional provider used just for private uploads.
      */
-    fun init(filesDir: Path, store: ConfigStore, poTokenProvider: TokenProvider?) {
+    fun init(
+        filesDir: Path,
+        store: ConfigStore,
+        poTokenProvider: TokenProvider?,
+        uploadPoTokenProvider: TokenProvider? = null,
+    ) {
         prefs = store
         poTokens = poTokenProvider
+        uploadExtractor = uploadPoTokenProvider?.let(::newExtractor)
         playerDir = (filesDir / "innertubex_players").also { fs.createDirectories(it) }
         scope.launch {
             cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
@@ -107,9 +115,7 @@ object InnerTubeXResolver {
             delay(delayMs)
             val start = MonotonicClock.nowMs()
             runCatching {
-                innerTube.cookie = Innertube.cookie
-                innerTube.visitorData = Innertube.ensureVisitorData()
-                innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+                syncPlaybackSession()
                 extractor.prewarm()
             }.onFailure { if (it is CancellationException) throw it }
                 .onFailure { TrackLog.w(TAG, "InnerTubeX warm-up failed: ${it.message}") }
@@ -194,13 +200,30 @@ object InnerTubeXResolver {
     private val innerTube = InnerTube(http, logger = logger)
     private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
     private val cipherService = YouTubeCipherService(http, remoteStore, logger)
-    private val extractor = InnerTubeExtractor(
-        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
+    private val configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger)
+    private val extractor = newExtractor(tokenProvider)
+
+    private fun newExtractor(provider: TokenProvider) = InnerTubeExtractor(
+        configParser = configParser,
         cipherService = cipherService,
         innerTube = innerTube,
-        tokenProvider = tokenProvider,
+        tokenProvider = provider,
         logger = logger,
     )
+
+    private suspend fun syncPlaybackSession() {
+        val visitorData = Innertube.ensureVisitorData()
+        val account = Innertube.playbackAccount()
+        innerTube.replaceSession(
+            cookie = Innertube.cookie,
+            visitorData = visitorData,
+            dataSyncId = account.dataSyncId,
+            authUser = account.authUser ?: "0",
+            useLoginForBrowse = innerTube.useLoginForBrowse,
+            delegatedSessionId = account.pageId,
+        )
+        innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
@@ -239,12 +262,12 @@ object InnerTubeXResolver {
          */
         premium: Boolean = false,
     ): Extracted? {
-        innerTube.cookie = Innertube.cookie
-        innerTube.visitorData = Innertube.ensureVisitorData()
-        innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+        if (uploaded) Innertube.ensureSessionScope()
+        syncPlaybackSession()
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it. iOS asks for M4A, so never.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
-        val stream = extractor.extract(
+        val resolver = if (uploaded) uploadExtractor ?: extractor else extractor
+        val stream = resolver.extract(
             videoId = videoId,
             hints = ContentHints(isUploaded = true.takeIf { uploaded })
                 .withPremium(premiumOpus)
@@ -339,9 +362,7 @@ object InnerTubeXResolver {
         // player config and both failed, leaving every later one without it: wait it out.
         warmup?.join()
         suspend fun extract() = run {
-            innerTube.cookie = Innertube.cookie
-            innerTube.visitorData = Innertube.ensureVisitorData()
-            innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+            syncPlaybackSession()
             extractor.extract(
                 videoId = videoId,
                 hints = ContentHints(wantVideo = true, maxVideoHeight = maxHeight)
@@ -394,9 +415,7 @@ object InnerTubeXResolver {
      */
     suspend fun videoHlsManifest(videoId: String): String? {
         warmup?.join()
-        innerTube.cookie = Innertube.cookie
-        innerTube.visitorData = Innertube.ensureVisitorData()
-        innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+        syncPlaybackSession()
         val root = Json.parseToJsonElement(innerTube.player(YouTubeClient.VISIONOS_0_1, videoId).bodyAsText()).jsonObject
         return root["streamingData"]?.jsonObject?.get("hlsManifestUrl")?.jsonPrimitive?.content
     }
@@ -413,9 +432,7 @@ object InnerTubeXResolver {
      */
     suspend fun playability(videoId: String): Playability? = runCatching {
         warmup?.join()
-        innerTube.cookie = Innertube.cookie
-        innerTube.visitorData = Innertube.ensureVisitorData()
-        innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+        syncPlaybackSession()
         val root = Json.parseToJsonElement(innerTube.player(YouTubeClient.VISIONOS_0_1, videoId).bodyAsText()).jsonObject
         val status = root["playabilityStatus"]?.jsonObject ?: return@runCatching null
         Playability(

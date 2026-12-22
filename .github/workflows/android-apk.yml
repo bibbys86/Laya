@@ -1,0 +1,118 @@
+# Fork (bibbys86): the Android prod APK, signed with Mark's own release key, so it installs as an update over
+# the Laya already on the phone/DAP. Built on every push to bibbys-ios (and merge/** before a merge lands), the
+# same way ios-ipa.yml builds the iPhone app; no local Mac needed.
+#
+# Secrets (Settings → Secrets and variables → Actions), set once from the Mac that holds the key:
+#   KEYSTORE_BASE64    the release .jks, base64       KEY_ALIAS     its alias
+#   KEYSTORE_PASSWORD  the store password             KEY_PASSWORD  the key password
+# Optional, only if the local builds had them in local.properties: LASTFM_API_KEY, LASTFM_SECRET,
+# LISTEN_TOGETHER_SERVER, SIGNATURE_API_URL (secrets), LOSSLESS_USER_AGENT (variable).
+name: Android APK
+
+on:
+  push:
+    branches: [bibbys-ios, 'merge/**']
+  workflow_dispatch:
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build signed prod APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # An unsigned or differently signed APK cannot update the installed app, and AGP would quietly produce
+      # app-*-release-unsigned.apk without the key: stop here instead.
+      - name: Write the release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Secret $name is not set (see the top of android-apk.yml)"; exit 1; fi
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/laya-release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/laya-release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      # Only the values that are set: an empty LISTEN_TOGETHER_SERVER= line would override the build's own default.
+      - name: Write local.properties
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LISTEN_TOGETHER_SERVER: ${{ secrets.LISTEN_TOGETHER_SERVER }}
+          SIGNATURE_API_URL: ${{ secrets.SIGNATURE_API_URL }}
+          LOSSLESS_USER_AGENT: ${{ vars.LOSSLESS_USER_AGENT }}
+        run: |
+          : > local.properties
+          for name in LASTFM_API_KEY LASTFM_SECRET LISTEN_TOGETHER_SERVER SIGNATURE_API_URL LOSSLESS_USER_AGENT; do
+            if [ -n "${!name}" ]; then echo "$name=${!name}" >> local.properties; fi
+          done
+
+      - run: chmod +x gradlew
+
+      - name: Build the prod release
+        run: ./gradlew :app:assembleProdRelease
+
+      # The certificate printed here is what Android compares against the installed app: it must be the same
+      # SHA-256 every build, and the same as the APKs built on the Mac.
+      - name: Check the signature
+        id: apk
+        run: |
+          dir=app/build/outputs/apk/prod/release
+          ls -la "$dir"
+          if ls "$dir"/*unsigned*.apk >/dev/null 2>&1; then echo "::error::The APK came out unsigned"; exit 1; fi
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          arm64=$(ls "$dir"/*arm64-v8a*.apk)
+          "$apksigner" verify --print-certs "$arm64" | tee signature.txt
+          version=$(sed -n 's/^extra\["layaVersionName"\] = "\(.*\)"/\1/p' build.gradle.kts)
+          beta=$(sed -n 's/^extra\["layaBetaSuffix"\] = "\(.*\)"/\1/p' build.gradle.kts)
+          code=$(sed -n 's/^extra\["layaVersionCode"\] = \([0-9]*\)/\1/p' build.gradle.kts)
+          name="Laya-${version}${beta:+-$beta}-${GITHUB_SHA::8}"
+          mkdir out
+          cp "$arm64" "out/$name-arm64-v8a.apk"
+          cp "$dir"/*universal*.apk "out/$name-universal.apk"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $name (versionCode $code)"
+            echo '```'
+            grep -i 'SHA-256' signature.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}-arm64-v8a
+          path: out/*-arm64-v8a.apk
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}-universal
+          path: out/*-universal.apk
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f keystore.properties "$RUNNER_TEMP/laya-release.jks"

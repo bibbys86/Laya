@@ -58,24 +58,78 @@ final class TidalHlsServer {
         queue.async { self.startIfNeeded() }
     }
 
-    private func startIfNeeded() {
-        guard listener == nil else { return }
+    private func startIfNeeded(preferred: NWEndpoint.Port? = nil, onReady: (() -> Void)? = nil) {
+        guard listener == nil else { onReady?(); return }
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        guard let listener = try? NWListener(using: parameters) else { return }
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: preferred ?? .any)
+        parameters.allowLocalEndpointReuse = true
+        guard let listener = try? NWListener(using: parameters) else {
+            // The old port is taken: any port will do, at the cost of URLs handed out before.
+            if preferred != nil { startIfNeeded(onReady: onReady) } else { onReady?() }
+            return
+        }
         self.listener = listener
+        var answered = false
         listener.stateUpdateHandler = { [weak self, weak listener] state in
-            guard let self, let listener else { return }
+            // A cancelled listener reports after its replacement exists; it must not clear the new one.
+            guard let self, let listener, self.listener === listener else { return }
             switch state {
-            case .ready: self.port = listener.port
-            case .failed, .cancelled:
+            case .ready:
+                self.port = listener.port
+                if !answered { answered = true; onReady?() }
+            case .failed, .cancelled, .waiting:
+                listener.cancel()
                 self.port = nil
                 self.listener = nil
+                if preferred != nil, !answered {
+                    answered = true
+                    self.startIfNeeded(onReady: onReady)
+                } else if !answered { answered = true; onReady?() }
             default: break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         listener.start(queue: queue)
+    }
+
+    private let probeQueue = DispatchQueue(label: "laya.tidal-hls.probe")
+
+    /// Whether something answers on [port]. iOS takes a suspended app's listening socket away without the listener
+    /// ever reporting it: after hours in the background the port still read "ready" and every Tidal item failed with
+    /// "could not connect" (-1004), so the queued next track fell back to YouTube with a gap.
+    private func answers(on port: NWEndpoint.Port) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        var alive = false
+        let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: alive = true; done.signal()
+            case .failed, .waiting, .cancelled: done.signal()
+            default: break
+            }
+        }
+        connection.start(queue: probeQueue)
+        let answered = done.wait(timeout: .now() + 0.5) == .success
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        return answered && alive
+    }
+
+    /// The listener's port, restarted (on the same port when it is free, so URLs handed out earlier still work) when
+    /// the socket has gone. Called off [queue].
+    private func livePort() -> NWEndpoint.Port? {
+        if let current = queue.sync(execute: { port }), answers(on: current) { return current }
+        let ready = DispatchSemaphore(value: 0)
+        queue.sync {
+            let previous = port
+            listener?.cancel()
+            listener = nil
+            port = nil
+            if previous != nil { nativeLog("TidalHlsServer: loopback listener was gone; restarting", warn: true) }
+            startIfNeeded(preferred: previous) { ready.signal() }
+        }
+        _ = ready.wait(timeout: .now() + 1.5)
+        return queue.sync { port }
     }
 
     func register(playlist: String, segments: [String], headers: [String: String] = [:]) -> String? {
@@ -85,8 +139,8 @@ final class TidalHlsServer {
             return url
         }
         guard urls.count == segments.count, urls.count > 1 else { return nil }
+        guard livePort() != nil else { return nil }
         return queue.sync {
-            startIfNeeded()
             guard let port else { return nil }
             let id = UUID().uuidString
             let requiresByteRanges = urls.allSatisfy { $0 == urls.first }

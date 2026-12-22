@@ -77,4 +77,49 @@ class SourceResolverWarmUpTest {
         assertTrue(started.elapsedNow().inWholeMilliseconds < 50)
         assertEquals(1, fast.searches)
     }
+
+    @Test
+    fun underSourcePriorityAJoinerWaitsTheGraceForTheHigherRankedSource() = runBlocking {
+        val target = TrackMatcher.Target(title = "Good Day", artist = "IU", durationSec = 233)
+        // The top source lands 80ms after the lower one, well inside SOURCE_ORDER_GRACE_MS (250ms):
+        // a tighter gap failed under a loaded full-suite run.
+        val top = FakeSource("top-${System.nanoTime()}", answerAfterMs = 180, song = song("d1"))
+        val low = FakeSource("low-${System.nanoTime()}", answerAfterMs = 100, song = song("d2"))
+        val ranked = listOf(top, low)
+        SourceResolver.warmUpFor(ranked, target, StreamRequest.Lossless, respectSourceOrder = true)
+
+        val warm = assertNotNull(SourceResolver.joinableWarmUp(ranked, target, StreamRequest.Lossless, respectSourceOrder = true))
+        val joined = withTimeout(5_000) { SourceResolver.awaitWarmUp(warm) }
+
+        assertNotNull(joined)
+        assertEquals(top.configId, joined.first.configId, "the higher-ranked lossless answer, within the grace")
+    }
+
+    @Test
+    fun underSourcePriorityAHungHigherSourceCostsOnlyTheGrace() = runBlocking {
+        val target = TrackMatcher.Target(title = "Good Day", artist = "IU", durationSec = 233)
+        val hung = FakeSource("hung-top-${System.nanoTime()}", answerAfterMs = 60_000, song = song("e1"))
+        val low = FakeSource("low2-${System.nanoTime()}", answerAfterMs = 150, song = song("e2"))
+        val ranked = listOf(hung, low)
+        SourceResolver.warmUpFor(ranked, target, StreamRequest.Lossless, respectSourceOrder = true)
+
+        val warm = assertNotNull(SourceResolver.joinableWarmUp(ranked, target, StreamRequest.Lossless, respectSourceOrder = true))
+        val started = TimeSource.Monotonic.markNow()
+        val joined = withTimeout(5_000) { SourceResolver.awaitWarmUp(warm) }
+        val waited = started.elapsedNow().inWholeMilliseconds
+
+        assertEquals(low.configId, assertNotNull(joined).first.configId)
+        assertTrue(waited < 2_000, "joined in ${waited}ms; must not wait for the source that never answers")
+    }
+
+    @Test
+    fun aLookupWithoutSourcePriorityIsNotJoinedByOneWithIt(): Unit = runBlocking {
+        val target = TrackMatcher.Target(title = "Good Day", artist = "IU", durationSec = 233)
+        val fast = FakeSource("plain-${System.nanoTime()}", answerAfterMs = 100, song = song("f1"))
+        val ranked = listOf(fast)
+        SourceResolver.warmUpFor(ranked, target, StreamRequest.Lossless).result.await()
+
+        kotlin.test.assertNull(SourceResolver.joinableWarmUp(ranked, target, StreamRequest.Lossless, respectSourceOrder = true))
+        assertNotNull(SourceResolver.joinableWarmUp(ranked, target, StreamRequest.Lossless))
+    }
 }

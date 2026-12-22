@@ -421,9 +421,12 @@ val buildSpeechNative by tasks.registering {
     val speechSource = project.file("native/speech")
     // Music recognition's result notification on macOS (UserNotifications), built alongside.
     val notifySource = project.file("native/notify/LayaNotify.swift")
+    // The system's Now Playing on macOS (MediaPlayer), built alongside too.
+    val nowPlayingSource = project.file("native/nowplaying/LayaNowPlaying.swift")
     val onWindows = targetOs == "windows" && !crossBuildingForWindows
     inputs.dir(speechSource)
     inputs.file(notifySource)
+    inputs.file(nowPlayingSource)
     inputs.property("target", targetOs)
     outputs.dir(outputDir)
     onlyIf {
@@ -472,6 +475,14 @@ val buildSpeechNative by tasks.registering {
                 "-target", if (isArm64) "arm64-apple-macos11" else "x86_64-apple-macos11",
                 "-o", File(outputDir, "liblaya_notify.dylib").absolutePath,
                 notifySource.absolutePath,
+            )
+        }.result.get().assertNormalExitValue()
+        providers.exec {
+            commandLine(
+                findOnPath("swiftc")!!.absolutePath, "-emit-library", "-O",
+                "-target", if (isArm64) "arm64-apple-macos11" else "x86_64-apple-macos11",
+                "-o", File(outputDir, "liblaya_nowplaying.dylib").absolutePath,
+                nowPlayingSource.absolutePath,
             )
         }.result.get().assertNormalExitValue()
     }
@@ -682,6 +693,8 @@ compose.desktop {
         mainClass = composeMainClass
         jvmArgs("-Xmx512m")
         jvmArgs("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=20000", "-XX:G1PeriodicGCSystemLoadThreshold=0")
+        // Without these G1 keeps most of -Xmx committed after use: measured idle 796 MB → 659 MB on macOS.
+        jvmArgs("-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=25")
         jvmArgs("-Dlaya.version=$appVersion")
         // App-local WireGuard's loopback proxy takes Basic auth on CONNECT; the JDK refuses that by
         // default. Set here as well as in DesktopWireGuard, before any class reads it.
@@ -735,6 +748,12 @@ compose.desktop {
                 "java.xml",
                 "jdk.crypto.ec",
                 "jdk.dynalink",
+                // Qobuz/Tidal verification's loopback callback page is a
+                // com.sun.net.httpserver.HttpServer, which lives here, not in
+                // java.base — missing it, the slim runtime throws
+                // NoClassDefFoundError the moment verification is opened,
+                // while development runs work because the full JDK has it.
+                "jdk.httpserver",
                 // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
                 // Without this module the slim production runtime crashes in twkExecuteScript,
                 // while development runs work because the full JDK already contains it.

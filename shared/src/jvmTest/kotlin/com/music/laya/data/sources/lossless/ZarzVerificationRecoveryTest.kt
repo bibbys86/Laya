@@ -12,6 +12,32 @@ import kotlin.test.assertTrue
 
 class ZarzVerificationRecoveryTest {
     @Test
+    fun verificationRequestsFollowTheWebViewProxyWhileSignedCallsUseTheNormalRoute() = runBlocking {
+        val requestRoutes = mutableListOf<Pair<String, Boolean>>()
+        val session = ZarzSession("verification-proxy-test@1", { "test" }) { request ->
+            val path = Url(request.url).encodedPath
+            requestRoutes += path to request.useAppProxyWhenEnabled
+            val payload = when (path) {
+                "/v2/bootstrap" -> """{"challenge_id":"challenge"}"""
+                "/v2/session/exchange" ->
+                    """{"session_id":"session","session_secret":"secret","expires_at":"2999-01-01T00:00:00Z"}"""
+                "/v2/qbz/track/search" -> "{}"
+                else -> error("Unexpected broker request: $path")
+            }
+            HttpResponse(200, emptyMap(), payload.encodeToByteArray(), request.url)
+        }
+
+        session.verificationUrl()
+        session.completeGrant("gr_test")
+        session.get("/qbz/track/search")
+
+        assertEquals(
+            listOf("/v2/bootstrap" to true, "/v2/session/exchange" to true, "/v2/qbz/track/search" to false),
+            requestRoutes,
+        )
+    }
+
+    @Test
     fun aNewVerificationStartsAFreshChallenge() = runBlocking {
         var challenge = 0
         val session = ZarzSession("verification-restart-test@1", { "test" }) { request ->

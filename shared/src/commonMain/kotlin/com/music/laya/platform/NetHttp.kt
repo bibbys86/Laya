@@ -8,6 +8,7 @@ class HttpRequest(
     val contentType: String? = null,
     val callTimeoutMs: Long? = null,
     val connectTimeoutMs: Long? = null,
+    val useAppProxyWhenEnabled: Boolean = false,
 )
 
 class HttpResponse(

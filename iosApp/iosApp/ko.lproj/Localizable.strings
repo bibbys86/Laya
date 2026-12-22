@@ -23,9 +23,14 @@
 "WG_FOOTER_ADVANCED" = "연결 호환성 문제를 확인할 때만 사용하세요. 설정을 바꾼 뒤 Laya를 다시 실행하세요.";
 "WG_FOOTER_CHECKS" = "국가 확인 후 실제 곡 재생도 확인하세요. 재생 오류가 나면 바로 진단을 복사해주세요.";
 "WG_FOOTER_PROFILE" = "단일 피어와 AllowedIPs 0.0.0.0/0이 있는 표준 .conf를 사용합니다. 개인키는 이 기기의 Keychain에 저장하며 진단에 포함하지 않습니다.";
-"WG_FOOTER_SERVER" = "HTTP·HTTPS는 CONNECT 방식입니다. HTTPS는 프록시 인증서를 확인하며 SOCKS5는 사용자 이름·비밀번호 인증을 지원합니다.";
+"WG_FOOTER_SERVER" = "http://, https://, socks5:// 또는 socks5h://로 시작하는 주소를 붙여넣으면 연결 방식과 포트가 자동으로 적용됩니다. 호스트와 포트를 따로 입력할 수도 있습니다. HTTP·HTTPS는 CONNECT 방식입니다. HTTPS는 프록시 인증서를 확인하며 SOCKS5는 사용자 이름·비밀번호 인증을 지원합니다.";
+"WG_SERVER_URL" = "프록시 서버 주소";
+"WG_INVALID_SERVER_URL" = "포트를 포함한 올바른 프록시 주소를 입력해 주세요.";
+"WG_PROXY_USERNAME_REQUIRED" = "비밀번호를 쓰려면 사용자 이름도 입력해 주세요.";
 "WG_FOOTER_TUNNEL" = "시스템 VPN 없이 앱 안에서 연결합니다. 설정을 바꾼 뒤 앱을 다시 열어주세요. 연결에 실패하면 직접 연결로 우회하지 않습니다. 단, 뮤직비디오와 앱 안의 움직이는 커버 영상은 iOS 재생기가 직접 받아오므로 이 연결을 거치지 않습니다.";
 "WG_FORCE_STACK" = "호환 연결 방식 사용";
+"WG_SCOPE_CATALOG" = "목록만 프록시로 불러오기";
+"WG_FOOTER_SCOPE" = "홈, 둘러보기, 좋아요 표시한 곡, 보관함, 검색 같은 YouTube Music 목록만 이 연결을 거쳐요. 재생 주소를 찾는 요청과 음악 자체는 직접 연결되므로 프록시가 없을 때처럼 빨리 재생돼요. 지역 때문에 곡이 재생되지 않으면 끄세요. 바꾼 뒤에는 앱을 다시 시작하세요.";
 "WG_HANDSHAKE_AGO" = "%lld초 전에 연결 확인";
 "WG_HANDSHAKE_NONE" = "아직 연결 확인 전";
 "WG_IMPORT_FAILED" = "가져오지 못했습니다";

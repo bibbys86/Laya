@@ -23,4 +23,7 @@
   <string name="fourpril_conf_import_error">설정 파일을 가져오지 못했습니다.</string>
   <string name="fourpril_conf_importing">.conf 가져오는 중…</string>
   <string name="fourpril_conf_engine_error">이 기기에서 WireGuard 엔진을 사용할 수 없습니다.</string>
+  <string name="wireguard_dns_consent_title">WireGuard 서버의 DNS 조회를 허용할까요?</string>
+  <string name="wireguard_dns_consent_message">이 프로필은 서버 도메인을 사용해요. Laya를 시작할 때 터널 밖에서 기기의 DNS로 서버의 현재 IP 주소를 확인합니다. 조회에 실패하면 WireGuard로 보낼 트래픽은 차단됩니다.</string>
+  <string name="wireguard_dns_consent_allow">허용하고 가져오기</string>
 </resources>

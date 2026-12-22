@@ -2,6 +2,7 @@ package com.music.laya.desktop
 
 import com.music.laya.data.AppProxyKind
 import com.music.laya.data.AppProxyRoute
+import com.music.laya.data.AppProxyScope
 import com.music.laya.data.Http
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -44,6 +45,7 @@ internal object DesktopWireGuard {
     private const val USER = "laya"
     private const val LOCAL = "127.0.0.1"
     private const val ENABLED_KEY = "proxy.wireguard.enabled"
+    private const val LISTS_ONLY_KEY = "proxy.wireguard.listsOnly"
     private const val MAX_PROFILE_BYTES = 64 * 1024
     private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 
@@ -77,6 +79,13 @@ internal object DesktopWireGuard {
     @Volatile var activeAtLaunch: Boolean = false
         private set
 
+    /** Whether this process started with WireGuard for lists only (see [listsOnly]). */
+    @Volatile var listsOnlyAtLaunch: Boolean = false
+        private set
+
+    /** Everything this process sends goes through the tunnel (WireGuard on, scope "전체"). */
+    private val routesAll: Boolean get() = activeAtLaunch && !listsOnlyAtLaunch
+
     @Volatile private var session: Session? = null
     @Volatile private var failureListener: ServerSocket? = null
 
@@ -105,6 +114,18 @@ internal object DesktopWireGuard {
         get() = preferences.getBoolean(ENABLED_KEY, false)
         set(value) {
             preferences.putBoolean(ENABLED_KEY, value)
+            runCatching { preferences.flush() }
+        }
+
+    /**
+     * Android/iOS "목록만": only the catalog (home, search, library lists: [Http.catalogClient], which
+     * Innertube uses) goes through the tunnel; stream resolution, media bytes, sign-in and everything
+     * else go direct. Off ("전체", the default) keeps the whole-app tunnel. Latched at launch.
+     */
+    var listsOnly: Boolean
+        get() = preferences.getBoolean(LISTS_ONLY_KEY, false)
+        set(value) {
+            preferences.putBoolean(LISTS_ONLY_KEY, value)
             runCatching { preferences.flush() }
         }
 
@@ -259,30 +280,38 @@ internal object DesktopWireGuard {
         System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "")
         System.setProperty("jdk.http.auth.proxying.disabledSchemes", "")
         if (!enabled) return
+        val lists = listsOnly
+        val scope = if (lists) AppProxyScope.LISTS_ONLY else AppProxyScope.ALL
+        listsOnlyAtLaunch = lists
         try {
             val s = ensureEngine()
             val token = Base64.getEncoder().encodeToString("$USER:${s.password}".toByteArray(StandardCharsets.US_ASCII))
-            Http.configureAtStartup(AppProxyRoute(AppProxyKind.WIREGUARD_LOCAL, LOCAL, s.port), "Basic $token")
-            installJvmWide(s.port, s.password)
-            useUrlConnectionInWebView()
+            Http.configureAtStartup(AppProxyRoute(AppProxyKind.WIREGUARD_LOCAL, LOCAL, s.port), "Basic $token", scope)
+            // Lists only: the JVM-wide route stays direct, so WebView, java.net.http and URLConnection
+            // clients (playback bytes, sign-in, artwork) do not touch the tunnel.
+            if (!lists) {
+                installJvmWide(s.port, s.password)
+                useUrlConnectionInWebView()
+            }
             activeAtLaunch = true
             state = State.Running(s.port)
-            DesktopTrackLog.log("wireguard: local proxy up")
+            DesktopTrackLog.log("wireguard: local proxy up (${if (lists) "lists only" else "all traffic"})")
         } catch (t: Throwable) {
-            // No direct fallback. Never log the native message: it may name the endpoint.
+            // No direct fallback for what the tunnel was meant to carry. Never log the native message:
+            // it may name the endpoint.
             val reason = t.message?.takeIf { it.length < 200 } ?: t.javaClass.simpleName
             DesktopTrackLog.log("wireguard: blocked (${t.javaClass.simpleName})")
             state = State.Blocked(reason)
             activeAtLaunch = true
-            useUrlConnectionInWebView()
-            block()
+            if (!lists) useUrlConnectionInWebView()
+            block(scope)
         }
     }
 
     /** Every java.net.http client the desktop builds goes through this, so it shares the route. */
     fun httpClientBuilder(): HttpClient.Builder {
         val builder = HttpClient.newBuilder()
-        if (!activeAtLaunch) return builder
+        if (!routesAll) return builder
         builder.proxy(ProxySelector.getDefault())
         jvmAuthenticator?.let(builder::authenticator)
         return builder
@@ -294,7 +323,7 @@ internal object DesktopWireGuard {
      * WireGuard they run on OkHttp over the app's shared [Http.client] instead.
      */
     fun ktorClient(block: io.ktor.client.HttpClientConfig<*>.() -> Unit = {}): io.ktor.client.HttpClient =
-        if (!activeAtLaunch) {
+        if (!routesAll) {
             io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO) { block() }
         } else {
             io.ktor.client.HttpClient(io.ktor.client.engine.okhttp.OkHttp) {
@@ -353,8 +382,11 @@ internal object DesktopWireGuard {
     private fun isLoopback(host: String): Boolean =
         host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1" || host == "[::1]"
 
-    /** Enabled but not running: answer every request with 503, so nothing goes out directly. */
-    private fun block() {
+    /**
+     * Enabled but not running: answer every request the tunnel would have carried with 503, so none of
+     * it goes out directly. Lists only: the catalog is blocked, the rest stays direct as configured.
+     */
+    private fun block(scope: AppProxyScope) {
         val listener = try {
             ServerSocket().apply {
                 reuseAddress = false
@@ -377,7 +409,8 @@ internal object DesktopWireGuard {
             }
             AppProxyRoute(AppProxyKind.HTTP, LOCAL, listener.localPort)
         }
-        runCatching { Http.configureAtStartup(route) }
+        runCatching { Http.configureAtStartup(route, scope = scope) }
+        if (scope == AppProxyScope.LISTS_ONLY) return
         val dead = Proxy(Proxy.Type.HTTP, InetSocketAddress(LOCAL, route.port))
         ProxySelector.setDefault(object : ProxySelector() {
             override fun select(uri: URI?): List<Proxy> =

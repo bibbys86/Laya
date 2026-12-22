@@ -43,6 +43,26 @@ import platform.AVKit.AVRoutePickerView
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIColor
+import com.music.laya.sharedui.resources.Res
+import com.music.laya.sharedui.resources.audio_pipeline
+import com.music.laya.sharedui.resources.mono
+import com.music.laya.sharedui.resources.pipeline_bit_depth
+import com.music.laya.sharedui.resources.pipeline_bitrate
+import com.music.laya.sharedui.resources.pipeline_channels
+import com.music.laya.sharedui.resources.pipeline_device_name
+import com.music.laya.sharedui.resources.pipeline_format
+import com.music.laya.sharedui.resources.pipeline_io_buffer
+import com.music.laya.sharedui.resources.pipeline_io_rate
+import com.music.laya.sharedui.resources.pipeline_output_device
+import com.music.laya.sharedui.resources.pipeline_resampler
+import com.music.laya.sharedui.resources.pipeline_route
+import com.music.laya.sharedui.resources.pipeline_source
+import com.music.laya.sharedui.resources.pipeline_surround_channels
+import com.music.laya.sharedui.resources.pipeline_track_info
+import com.music.laya.sharedui.resources.stereo
+import org.jetbrains.compose.resources.stringResource
+import com.music.laya.sharedui.resources.pipeline_sample_rate
+import com.music.laya.sharedui.resources.ios_speaker_name
 
 /** The audio session's current output route, as the Swift engine reports it. */
 internal class RouteInfo(val name: String, val portType: String, val rateHz: Int, val channels: Int, val ioBufferMs: Int)
@@ -110,61 +130,12 @@ internal fun IosRoutePicker(modifier: Modifier) {
     )
 }
 
-private fun rateText(hz: Int) = "${((hz / 100.0).toInt() / 10.0).toString().removeSuffix(".0")} kHz"
+internal fun rateText(hz: Int) = "${((hz / 100.0).toInt() / 10.0).toString().removeSuffix(".0")} kHz"
 
 /** The session's output rate, for the pipeline row and dialog. */
 internal fun outputRateHz(): Int? = IosRoute.info()?.rateHz?.takeIf { it > 0 }
 
 internal fun outputSummary(): String = outputRateHz()?.let(::rateText) ?: ""
-
-/** Audio Pipeline on iOS: what the engine and session actually know. Sections that Android fills from Android-only telemetry (decoder, DSP, USB, Bluetooth codec) are left out rather than faked. */
-@Composable
-internal fun IosAudioPipeline(hazeState: HazeState, onDismiss: () -> Unit) {
-    val stats by NerdStats.current.collectAsStateWithLifecycle()
-    val outputs = rememberCurrentOutputs()
-    val route = IosRoute.info()
-    val none = "—"
-    val inRate = stats?.sampleRateHz
-    val outRate = outputRateHz()
-    val lossless = stats?.isLossless == true
-    PlayerDrawer(hazeState = hazeState, title = iosLabel("Audio Pipeline"), onDismiss = onDismiss) {
-        Section("Track info") {
-            Line("Source", stats?.sourceName ?: none)
-            Line("Format", NerdStats.codecLabel(stats?.mimeType) ?: stats?.mimeType ?: none)
-            Line("Bit depth", if (lossless) stats?.bitDepth?.let { "$it-bit" } ?: none else none)
-            Line("Sample rate", inRate?.let(::rateText) ?: none)
-            Line("Bitrate", stats?.bitrateKbps?.let { "$it kbps" } ?: none)
-            Line("Channels", when (val c = stats?.channels) { null -> none; 1 -> "Mono"; 2 -> "Stereo"; else -> "$c (Surround)" })
-        }
-        Section("Resampler") {
-            Line("I/O rate", if (inRate != null && outRate != null) "${rateText(inRate)} → ${rateText(outRate)}" else none)
-        }
-        Section("Output device") {
-            Line("Device name", outputs.firstOrNull { it.isActive }?.let { it.name.ifBlank { "iPhone Speaker" } } ?: none)
-            Line("Route", route?.portType?.ifBlank { null } ?: none)
-            Line("Sample rate", outRate?.let(::rateText) ?: none)
-            Line("Channels", route?.channels?.takeIf { it > 0 }?.toString() ?: none)
-            Line("I/O buffer", route?.ioBufferMs?.takeIf { it > 0 }?.let { "$it ms" } ?: none)
-        }
-    }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-        Text(iosLabel(title).uppercase(), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.W600)
-        Spacer(Modifier.height(6.dp))
-        content()
-    }
-}
-
-@Composable
-private fun Line(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-        Text(iosLabel(label) + ": ", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-        Text(value, color = Color.White.copy(alpha = 0.82f), fontSize = 12.5.sp, style = MaterialTheme.typography.bodySmall)
-    }
-}
 
 /** Rasterize SF Symbols once per route and draw them in the SAME Compose layer as the player.
  * A UIImageView behind the transparent/blurred Compose surface was sampled as a corrupt black tile.
