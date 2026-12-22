@@ -23,6 +23,7 @@ import com.music.laya.data.innertube.PlayerClient
 import com.music.laya.data.innertube.StreamResolver
 import com.music.laya.data.innertube.Innertube
 import com.music.laya.data.innertube.UploadedTracks
+import com.music.laya.data.innertube.RegularYouTubeParser
 import com.music.laya.data.model.QueueEntryIdentity
 import com.music.laya.data.model.QueueTier
 import com.music.laya.data.model.Song
@@ -78,6 +79,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import com.music.laya.playback.karaoke.KaraokeNative
@@ -119,6 +121,12 @@ private const val AUTOPLAY_RETRY_DELAY_MS = 2_000L
 
 /** How long a source ranked above YouTube gets before a track starts on YouTube regardless (Android's SUBSTITUTE_TIMEOUT_MS). */
 private const val SUBSTITUTE_TIMEOUT_MS = 20_000L
+
+/**
+ * Fork (bibbys-ios): how long a YouTube Music play waits on its own stream before regular YouTube is asked alongside
+ * ([IosPlayer.youtubeOrRegular]). About one resolve in eight takes longer (measured on the shared StreamResolver).
+ */
+private const val REGULAR_YOUTUBE_RESCUE_MS = 2_500L
 
 /** How long the second track ahead waits before its lossless lookup, behind the next track's. */
 private const val SECOND_AHEAD_DELAY_MS = 3_000L
@@ -232,6 +240,9 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     private val offSite = mutableSetOf<String>()
     /** Source configs that failed to play the current queue entry. */
     private val failedSources = mutableSetOf<String>()
+
+    /** Tracks playing regular YouTube's copy on the YouTube Music route ([youtubeOrRegular]); their URL is that resolver's. */
+    private val regularRescued = MutableStateFlow<Set<String>>(emptySet())
     /** Sources that never started the current track, waiting for another source to play it (see onProgress). */
     private var unproven: Pair<String, Set<String>>? = null
     /** What [resolveInto] last handed the engine for each track, so Karaoke can decode the same bytes. */
@@ -1057,7 +1068,57 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     private suspend fun youtubeFallback(song: Song): Opened {
         if (usesRegularYouTube(song)) return regularYouTube(song)
         val id = youtubeSeedFor(song) ?: error("no YouTube match for ${song.title}")
-        return youtube(id)
+        return if (id == song.videoId) youtubeOrRegular(song, patient = false) else youtube(id)
+    }
+
+    /** Whether a YouTube Music track may fall back to regular YouTube's copy ([youtubeOrRegular]). */
+    private fun regularRescueAllowed(song: Song): Boolean =
+        !usesRegularYouTube(song) && !UploadedTracks.contains(song.videoId) && !IosDeviceAudio.isImported(song.videoId) &&
+            RegularYouTubeParser.videoIdPattern.matches(song.videoId)
+
+    /**
+     * Fork (bibbys-ios): YouTube Music's stream for [song], with regular YouTube as the rescue.
+     *
+     * On the YouTube Music route a track whose catalogue video will not play here (a Topic upload blocked in this
+     * country, a walk of the player clients that finds nothing) sat loading, then failed: regular YouTube's resolver,
+     * with its own player identity and its swap to another upload of a blocked release, was only ever asked in the
+     * regular YouTube modes. Now, when YouTube Music's own answer has not come within [REGULAR_YOUTUBE_RESCUE_MS], or
+     * has failed, regular YouTube is asked too and whichever plays first wins. [patient] (the next track, prepared
+     * while this one plays) waits for YouTube Music's answer and asks regular YouTube only once it has failed, so a
+     * track that plays as it is costs nothing extra. When both fail, YouTube Music's failure is what is thrown, so
+     * the messages and retries are the ones they were.
+     */
+    private suspend fun youtubeOrRegular(song: Song, patient: Boolean): Opened {
+        if (!regularRescueAllowed(song)) return youtube(song.videoId)
+        return coroutineScope {
+            val music = async { runCatching { youtube(song.videoId) } }
+            val early = if (patient) music.await() else withTimeoutOrNull(REGULAR_YOUTUBE_RESCUE_MS) { music.await() }
+            early?.getOrNull()?.let { return@coroutineScope it }
+            if (early == null) {
+                TrackLog.d("Laya", "YouTube Music still resolving after ${REGULAR_YOUTUBE_RESCUE_MS}ms; asking regular YouTube alongside", about = song.videoId)
+            } else {
+                TrackLog.w(
+                    "Laya", "YouTube Music could not resolve (${early.exceptionOrNull()?.message?.take(160)}); trying regular YouTube",
+                    about = song.videoId,
+                )
+            }
+            val regular = async { runCatching { regularYouTube(song) } }
+            // First to play wins; a failure waits for the other.
+            val played: Pair<Opened, Boolean>? = select {
+                music.onAwait { r -> r.getOrNull()?.let { it to false } ?: regular.await().getOrNull()?.let { it to true } }
+                regular.onAwait { r -> r.getOrNull()?.let { it to true } ?: music.await().getOrNull()?.let { it to false } }
+            }
+            music.cancel()
+            regular.cancel()
+            if (played == null) {
+                TrackLog.w("Laya", "regular YouTube could not play it either", about = song.videoId)
+                throw music.await().exceptionOrNull() ?: IllegalStateException("YouTube could not play ${song.title}")
+            }
+            val (opened, rescued) = played
+            regularRescued.update { if (rescued) it + song.videoId else it - song.videoId }
+            if (rescued) TrackLog.d("Laya", "playing regular YouTube's copy on the YouTube Music route", about = song.videoId)
+            opened
+        }
     }
 
     private fun playbackMatchTarget(song: Song): TrackMatcher.Target {
@@ -1191,7 +1252,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
             }
             return fromSource(stream, late.takeIf { !it.isCompleted })
         }
-        if (!canSubstitute(song)) return if (direct) regularYouTube(song) else youtube(song.videoId)
+        if (!canSubstitute(song)) return if (direct) regularYouTube(song) else youtubeOrRegular(song, patient)
         if (!direct && directActive()) {
             // Direct Source Stream (Android's DirectSourceGate): the sources are waited for and their answer plays
             // from the first note. YouTube only when nothing answered in time; a lookup still going swaps in later.
@@ -1201,18 +1262,18 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
                 val o = fromSource(found)
                 return Opened(o.url, o.headers, o.mime, o.length, o.sourceName, o.format, sourceConfigId = o.sourceConfigId, direct = true)
             }
-            val onYouTube = youtube(song.videoId)
+            val onYouTube = youtubeOrRegular(song, patient)
             return if (lookup.isActive) Opened(onYouTube.url, onYouTube.headers, onYouTube.mime, onYouTube.length, onYouTube.sourceName, pending = lookup)
             else onYouTube
         }
         if (direct) return openWithDirectAddons(song, patient)
         if (patient) {
             val warmed = runCatching { SourceResolver.prefetchSubstitute(target, patient = true, respectSourceOrder = true) }.getOrNull()
-            return warmed?.let { fromSource(it) } ?: youtube(song.videoId)
+            return warmed?.let { fromSource(it) } ?: youtubeOrRegular(song, patient = true)
         }
         val late = CompletableDeferred<SourceStream?>()
         val lookup = scope.async(ioDispatcher) { withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { SourceResolver.substituteForYouTube(target, late, respectSourceOrder = true) } }
-        val fallback = scope.async(ioDispatcher) { runCatching { youtube(song.videoId) } }
+        val fallback = scope.async(ioDispatcher) { runCatching { youtubeOrRegular(song, patient = false) } }
         // First past the post. A YouTube answer that failed has not won anything.
         val quick: SourceStream? = select {
             lookup.onAwait { it }
@@ -2111,7 +2172,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
      */
     private fun recover(failed: Song, reason: String, httpStatus: Int) {
         playingOpened?.takeIf { it.first == failed.videoId }?.second?.url?.let { url ->
-            if (usesRegularYouTube(failed)) IosRegularYouTube.discardAudio(failed.videoId, url)
+            if (usesRegularYouTube(failed) || failed.videoId in regularRescued.value) IosRegularYouTube.discardAudio(failed.videoId, url)
             if (httpStatus > 0) StreamResolver.onPlaybackRefused(url, httpStatus) else StreamResolver.onPlaybackStalled(url)
         }
         val now = NSDate().timeIntervalSinceReferenceDate
